@@ -4,6 +4,7 @@ import org.lwjgl.opengl.GL11.*
 
 import com.danhkenyon.engine.*
 import com.danhkenyon.engine.core.*
+import com.danhkenyon.engine.event.EventPriority
 import com.danhkenyon.engine.event.events.input.*
 import com.danhkenyon.engine.event.events.window.*
 import com.danhkenyon.engine.input.*
@@ -25,8 +26,11 @@ fun main() {
         override fun onInitialize(context: EngineContext) {
             context.logger.info("Test module initialised")
 
-            context.eventBus.subscribe<KeyPressedEvent> { event ->
-                context.logger.info("Key pressed: ${event.key}")
+            context.eventBus.subscribe<KeyPressedEvent>(priority = EventPriority.LOW) { event ->
+                context.logger.info("[LOW] Key pressed: ${event.key}")
+            }
+            context.eventBus.subscribe<KeyPressedEvent>(priority = EventPriority.HIGH) { event ->
+                context.logger.info("[HIGH] Key pressed: ${event.key}")
             }
 
             context.eventBus.subscribe<MouseButtonPressedEvent> { event ->
@@ -38,10 +42,7 @@ fun main() {
             }
         }
 
-        override fun onUpdate(
-            context: EngineContext,
-            deltaTime: Double
-        ) {
+        override fun onUpdate(context: EngineContext, deltaTime: Double) {
             val input = context.input
 
             if (input.isKeyPressed(Key.SPACE)) context.logger.info("Jump!")
@@ -63,6 +64,18 @@ fun main() {
 
         override fun onShutdown(context: EngineContext) {
             context.logger.info("Test module shut down")
+        }
+    })
+    engine.registerModule(object : EngineModule {
+        override fun onInitialize(context: EngineContext) {
+            context.logger.info("Test module 2 initialised")
+        }
+
+        override fun onUpdate(context: EngineContext, deltaTime: Double) {}
+        override fun onRender(context: EngineContext) {}
+
+        override fun onShutdown(context: EngineContext) {
+            context.logger.info("Test module 2 shut down")
         }
     })
 
