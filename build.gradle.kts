@@ -93,6 +93,7 @@ dependencies {
     implementation("org.lwjgl:lwjgl-xxhash::natives-windows")
     implementation("org.lwjgl:lwjgl-yoga::natives-windows")
     implementation("org.lwjgl:lwjgl-zstd::natives-windows")
+    implementation(kotlin("stdlib-jdk8"))
 }
 
 tasks.test {
@@ -100,4 +101,5 @@ tasks.test {
 }
 kotlin {
     jvmToolchain(21)
+    jvmToolchain(8)
 }
