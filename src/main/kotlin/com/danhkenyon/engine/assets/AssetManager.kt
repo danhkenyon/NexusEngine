@@ -1,0 +1,258 @@
+package com.danhkenyon.engine.assets
+
+import com.danhkenyon.engine.RenderAPI
+import com.danhkenyon.engine.rendering.resources.*
+import com.danhkenyon.engine.rendering.resources.texture.*
+
+class AssetManager(
+    private val renderAPI: RenderAPI
+) : AutoCloseable {
+
+    private sealed interface AssetKey {
+
+        data class TextureKey(
+            val path: AssetPath,
+            val config: TextureConfig
+        ) : AssetKey
+
+        data class ShaderKey(
+            val vertexPath: AssetPath,
+            val fragmentPath: AssetPath
+        ) : AssetKey
+    }
+
+    private class AssetEntry(
+        val resource: GPUResource,
+        var references: Int = 0,
+        var pinned: Boolean = false
+    )
+
+    private val lock = Any()
+
+    private val cache = HashMap<AssetKey, AssetEntry>()
+
+    @Volatile
+    private var closed = false
+
+    val isClosed: Boolean
+        get() = closed
+
+    val stats: AssetManagerStats
+        get() = synchronized(lock) {
+            AssetManagerStats(
+                loadedAssetCount = cache.size,
+                textureCount = cache.values.count {
+                    it.resource is Texture
+                },
+                shaderCount = cache.values.count {
+                    it.resource is ShaderProgram
+                },
+                totalReferences = cache.values.sumOf {
+                    it.references
+                }
+            )
+        }
+
+    fun acquireTexture(
+        path: AssetPath,
+        config: TextureConfig = TextureConfig()
+    ): AssetHandle<Texture> {
+        val key = AssetKey.TextureKey(path, config)
+
+        return acquire(key) {
+            ImageAssetLoader.loadTexture(
+                renderAPI,
+                path,
+                config
+            )
+        }
+    }
+
+    fun acquireShader(
+        vertexPath: AssetPath,
+        fragmentPath: AssetPath
+    ): AssetHandle<ShaderProgram> {
+        val key = AssetKey.ShaderKey(
+            vertexPath,
+            fragmentPath
+        )
+
+        return acquire(key) {
+            ShaderAssetLoader.load(
+                renderAPI,
+                vertexPath,
+                fragmentPath
+            )
+        }
+    }
+
+    private fun <T : GPUResource> acquire(
+        key: AssetKey,
+        loader: () -> T
+    ): AssetHandle<T> = synchronized(lock) {
+
+        ensureOpen()
+
+        val entry = cache[key] ?: run {
+            val resource = loader()
+            AssetEntry(resource).also {
+                cache[key] = it
+            }
+        }
+
+        entry.references++
+
+        @Suppress("UNCHECKED_CAST")
+        val resource = entry.resource as T
+
+        AssetHandle(resource) {
+            release(key, entry)
+        }
+    }
+
+    private fun release(
+        key: AssetKey,
+        entry: AssetEntry
+    ) {
+        synchronized(lock) {
+            if (closed) return
+
+            // Ignore stale handles.
+            if (cache[key] !== entry) return
+
+            check(entry.references > 0) {
+                "Asset reference count became negative"
+            }
+
+            entry.references--
+
+            disposeIfUnused(key, entry)
+        }
+    }
+
+    fun loadTexture(
+        path: AssetPath,
+        config: TextureConfig = TextureConfig()
+    ): Texture = synchronized(lock) {
+
+        ensureOpen()
+
+        val key = AssetKey.TextureKey(path, config)
+
+        val entry = cache[key] ?: run {
+            val texture = ImageAssetLoader.loadTexture(
+                renderAPI,
+                path,
+                config
+            )
+
+            AssetEntry(texture).also {
+                cache[key] = it
+            }
+        }
+
+        entry.pinned = true
+
+        entry.resource as Texture
+    }
+
+    fun loadShader(
+        vertexPath: AssetPath,
+        fragmentPath: AssetPath
+    ): ShaderProgram = synchronized(lock) {
+
+        ensureOpen()
+
+        val key = AssetKey.ShaderKey(
+            vertexPath,
+            fragmentPath
+        )
+
+        val entry = cache[key] ?: run {
+            val shader = ShaderAssetLoader.load(
+                renderAPI,
+                vertexPath,
+                fragmentPath
+            )
+
+            AssetEntry(shader).also {
+                cache[key] = it
+            }
+        }
+
+        entry.pinned = true
+
+        entry.resource as ShaderProgram
+    }
+
+    fun unloadTexture(
+        path: AssetPath,
+        config: TextureConfig = TextureConfig()
+    ): Boolean = unload(
+        AssetKey.TextureKey(path, config)
+    )
+
+    fun unloadShader(
+        vertexPath: AssetPath,
+        fragmentPath: AssetPath
+    ): Boolean = unload(
+        AssetKey.ShaderKey(vertexPath, fragmentPath)
+    )
+
+    private fun unload(key: AssetKey): Boolean {
+        synchronized(lock) {
+            ensureOpen()
+
+            val entry = cache[key] ?: return false
+
+            if (!entry.pinned) return false
+
+            entry.pinned = false
+
+            disposeIfUnused(key, entry)
+
+            return true
+        }
+    }
+
+    private fun disposeIfUnused(
+        key: AssetKey,
+        entry: AssetEntry
+    ) {
+        if (entry.references != 0 || entry.pinned) return
+
+        cache.remove(key)
+
+        entry.resource.dispose()
+    }
+
+    private fun ensureOpen() {
+        check(!closed) {
+            "AssetManager has already been closed"
+        }
+    }
+
+    override fun close() {
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+
+            var failure: Exception? = null
+            for (entry in cache.values.toList().asReversed()) {
+                try {
+                    entry.resource.dispose()
+                } catch (exception: Exception) {
+                    if (failure == null) {
+                        failure = RuntimeException("One or more assets failed to dispose")
+                    }
+
+                    failure.addSuppressed(exception)
+                }
+            }
+
+            cache.clear()
+
+            failure?.let { throw it }
+        }
+    }
+}

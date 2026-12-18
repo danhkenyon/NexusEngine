@@ -1,18 +1,26 @@
 package com.danhkenyon.engine
 
 import com.danhkenyon.engine.core.*
-import com.danhkenyon.engine.input.*
 import com.danhkenyon.engine.core.logger.*
 import com.danhkenyon.engine.event.EventBus
 import com.danhkenyon.engine.event.events.engine.*
+import com.danhkenyon.engine.input.*
+import com.danhkenyon.engine.rendering.*
+import com.danhkenyon.engine.rendering.factories.RendererFactory
 import com.danhkenyon.engine.window.*
 
+import java.util.concurrent.locks.LockSupport
+
 class Engine(val config: EngineConfig = EngineConfig()) {
+
     @Volatile
     var state: EngineState = EngineState.NEW
         private set
 
-    private lateinit var eventBus: EventBus
+    @Volatile
+    private var running = false
+
+    private var eventBus: EventBus? = null
 
     private val logger = Logger()
     private val input = Input()
@@ -21,22 +29,25 @@ class Engine(val config: EngineConfig = EngineConfig()) {
     private var context: EngineContext? = null
     private var moduleManager: ModuleManager? = null
 
-    private var running = false
+    private var renderer: Renderer? = null
+    private var renderContext: RenderContext? = null
+
+    private val pendingModules = mutableListOf<EngineModule>()
 
     val isRunning: Boolean
         get() = state == EngineState.RUNNING
 
     fun registerModule(module: EngineModule) {
-        check(state == EngineState.NEW) { "Modules must be registered before the engine starts" }
+        check(state == EngineState.NEW) { "Modules must be registered before the engine starts." }
 
         val manager = moduleManager
-        if (manager != null) manager.register(module) else pendingModules.add(module)
+
+        if (manager != null) manager.register(module)
+        else pendingModules.add(module)
     }
 
-    private val pendingModules = mutableListOf<EngineModule>()
-
     fun run() {
-        check(state == EngineState.NEW) { "Engine can only be started once" }
+        check(state == EngineState.NEW) { "Engine can only be started once." }
 
         state = EngineState.INITIALIZING
 
@@ -48,7 +59,8 @@ class Engine(val config: EngineConfig = EngineConfig()) {
 
             state = EngineState.RUNNING
             running = true
-            eventBus.post(EngineStartedEvent)
+
+            eventBus?.post(EngineStartedEvent)
 
             logger.info("Nexus Engine started")
 
@@ -63,6 +75,7 @@ class Engine(val config: EngineConfig = EngineConfig()) {
             )
 
             throw exception
+
         } finally {
             shutdown()
         }
@@ -78,26 +91,42 @@ class Engine(val config: EngineConfig = EngineConfig()) {
         createdWindow.create()
 
         logger.info("Window created successfully")
-        eventBus = EventBus { event, error ->
+
+        val activeEventBus = EventBus { event, error ->
             logger.error(
                 "Error handling event ${event.javaClass.simpleName}",
                 error
             )
         }
 
+        eventBus = activeEventBus
+
         val engineContext = EngineContext(
             config = config,
             window = createdWindow,
             logger = logger,
-            eventBus = eventBus,
+            eventBus = activeEventBus,
             input = input,
             stopAction = { stop() }
         )
 
         context = engineContext
 
-        val manager = ModuleManager(engineContext)
+        val activeRenderer = RendererFactory.create(config.renderAPI)
+        renderer = activeRenderer
 
+        val activeRenderContext = RenderContext(
+            engine = engineContext,
+            settings = config.renderSettings
+        )
+
+        renderContext = activeRenderContext
+
+        activeRenderer.initialize(activeRenderContext)
+
+        logger.info("Renderer initialised successfully")
+
+        val manager = ModuleManager(engineContext)
         manager.register(InputModule())
 
         for (module in pendingModules) {
@@ -113,29 +142,34 @@ class Engine(val config: EngineConfig = EngineConfig()) {
 
     private fun mainLoop() {
         val manager = moduleManager
-            ?: throw IllegalStateException("Module manager not initialised")
+            ?: throw IllegalStateException("Module manager not initialised.")
         val activeWindow = window
-            ?: throw IllegalStateException("Window not initialised")
+            ?: throw IllegalStateException("Window not initialised.")
+        val activeRenderer = renderer
+            ?: throw IllegalStateException("Renderer not initialised.")
+        val activeEventBus = eventBus
+            ?: throw IllegalStateException("Event bus not initialised.")
 
         val fixedDelta = 1.0 / config.targetUPS
-
+        val targetFrameTimeNs = config.maxFPS?.let { 1_000_000_000L / it }
         var previousTime = System.nanoTime()
         var accumulator = 0.0
 
         while (running && state == EngineState.RUNNING && !activeWindow.shouldClose()) {
-            val currentTime = System.nanoTime()
-            val rawDelta = (currentTime - previousTime) / 1_000_000_000.0
+            val frameStartTime = System.nanoTime()
+            val rawDelta = (frameStartTime - previousTime) / 1_000_000_000.0
+            previousTime = frameStartTime
 
-            previousTime = currentTime
             val deltaTime = rawDelta.coerceIn(
                 0.0,
                 config.maxFrameDelta
             )
 
             accumulator += deltaTime
+
             manager.beginFrame()
             activeWindow.pollEvents()
-            eventBus.dispatchQueued()
+            activeEventBus.dispatchQueued()
 
             while (accumulator >= fixedDelta) {
                 manager.fixedUpdate(fixedDelta)
@@ -143,8 +177,18 @@ class Engine(val config: EngineConfig = EngineConfig()) {
             }
 
             manager.update(deltaTime)
+            activeRenderer.beginFrame()
             manager.render()
-            activeWindow.present()
+            activeRenderer.endFrame()
+
+            if (targetFrameTimeNs != null) {
+                val elapsed = System.nanoTime() - frameStartTime
+                val remaining = targetFrameTimeNs - elapsed
+
+                if (remaining > 0L) {
+                    LockSupport.parkNanos(remaining)
+                }
+            }
         }
     }
 
@@ -152,16 +196,18 @@ class Engine(val config: EngineConfig = EngineConfig()) {
         if (state == EngineState.RUNNING) {
             running = false
             state = EngineState.STOPPING
-            eventBus.post(EngineStoppingEvent)
+
+            eventBus?.post(EngineStoppingEvent)
         }
     }
-
-    fun getWindow(): Window? = window
 
     private fun shutdown() {
         running = false
 
-        if (state != EngineState.FAILED) {
+        if (state == EngineState.RUNNING) {
+            state = EngineState.STOPPING
+            eventBus?.post(EngineStoppingEvent)
+        } else if (state != EngineState.FAILED) {
             state = EngineState.STOPPING
         }
 
@@ -170,10 +216,23 @@ class Engine(val config: EngineConfig = EngineConfig()) {
         try {
             moduleManager?.shutdown()
         } catch (exception: Exception) {
-            logger.error("Failed to shut down engine modules", exception)
+            logger.error(
+                "Failed to shut down engine modules",
+                exception
+            )
         }
 
-        eventBus.clear()
+        try {
+            renderer?.shutdown()
+        } catch (exception: Exception) {
+            logger.error(
+                "Failed to shut down renderer",
+                exception
+            )
+        }
+
+        renderer = null
+        renderContext = null
 
         try {
             window?.destroy()
@@ -182,14 +241,22 @@ class Engine(val config: EngineConfig = EngineConfig()) {
         }
 
         window = null
-        context = null
-        moduleManager = null
 
         if (state != EngineState.FAILED) {
             state = EngineState.STOPPED
-            eventBus.post(EngineStoppedEvent)
+            eventBus?.post(EngineStoppedEvent)
         }
+
+        eventBus?.clear()
+        eventBus = null
+        context = null
+        moduleManager = null
 
         logger.info("Nexus Engine stopped")
     }
+
+    fun getWindow(): Window? = window
+    fun getRenderer(): Renderer? = renderer
+    fun getInput(): Input = input
+    fun getEventBus(): EventBus? = eventBus
 }
