@@ -2,7 +2,7 @@ package com.danhkenyon
 
 import com.danhkenyon.engine.*
 import com.danhkenyon.engine.testing.*
-import com.danhkenyon.engine.window.*
+import com.danhkenyon.engine.window.WindowConfig
 
 fun main() {
     val engine = Engine(
@@ -16,6 +16,7 @@ fun main() {
         )
     )
 
-    engine.registerModule(AssetLoadingTestModule())
+    engine.registerModule(AsyncShaderLoadingTestModule())
+
     engine.run()
 }
