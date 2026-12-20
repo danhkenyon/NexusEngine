@@ -9,12 +9,10 @@ class AssetManager(
 ) : AutoCloseable {
 
     private sealed interface AssetKey {
-
         data class TextureKey(
             val path: AssetPath,
             val config: TextureConfig
         ) : AssetKey
-
         data class ShaderKey(
             val vertexPath: AssetPath,
             val fragmentPath: AssetPath
@@ -28,7 +26,6 @@ class AssetManager(
     )
 
     private val lock = Any()
-
     private val cache = HashMap<AssetKey, AssetEntry>()
 
     @Volatile
@@ -99,6 +96,89 @@ class AssetManager(
                 cache[key] = it
             }
         }
+
+        entry.references++
+
+        @Suppress("UNCHECKED_CAST")
+        val resource = entry.resource as T
+
+        AssetHandle(resource) {
+            release(key, entry)
+        }
+    }
+
+    internal fun adoptTexture(
+        path: AssetPath,
+        config: TextureConfig,
+        texture: Texture
+    ): AssetHandle<Texture> = synchronized(lock) {
+        ensureOpen()
+
+        val key = AssetKey.TextureKey(path, config)
+
+        val entry = cache[key] ?: AssetEntry(texture).also {
+            cache[key] = it
+        }
+
+        if (entry.resource !== texture) {
+            texture.dispose()
+        }
+
+        entry.references++
+
+        AssetHandle(entry.resource as Texture) {
+            release(key, entry)
+        }
+    }
+    internal fun adoptShader(
+        vertexPath: AssetPath,
+        fragmentPath: AssetPath,
+        shader: ShaderProgram
+    ): AssetHandle<ShaderProgram> = synchronized(lock) {
+        ensureOpen()
+
+        val key = AssetKey.ShaderKey(
+            vertexPath,
+            fragmentPath
+        )
+
+        val entry = cache[key] ?: AssetEntry(shader).also {
+            cache[key] = it
+        }
+
+        if (entry.resource !== shader) {
+            shader.dispose()
+        }
+
+        entry.references++
+
+        AssetHandle(entry.resource as ShaderProgram) {
+            release(key, entry)
+        }
+    }
+
+    internal fun tryAcquireTexture(
+        path: AssetPath,
+        config: TextureConfig = TextureConfig()
+    ): AssetHandle<Texture>? {
+        val key = AssetKey.TextureKey(path, config)
+        return tryAcquire(key)
+    }
+
+    internal fun tryAcquireShader(
+        vertexPath: AssetPath,
+        fragmentPath: AssetPath
+    ): AssetHandle<ShaderProgram>? {
+        val key = AssetKey.ShaderKey(vertexPath, fragmentPath)
+        return tryAcquire(key)
+    }
+
+    private fun <T : GPUResource> tryAcquire(
+        key: AssetKey
+    ): AssetHandle<T>? = synchronized(lock) {
+        ensureOpen()
+
+        val entry = cache[key] ?: return@synchronized null
 
         entry.references++
 
