@@ -9,10 +9,12 @@ class AssetManager(
 ) : AutoCloseable {
 
     private sealed interface AssetKey {
+
         data class TextureKey(
             val path: AssetPath,
             val config: TextureConfig
         ) : AssetKey
+
         data class ShaderKey(
             val vertexPath: AssetPath,
             val fragmentPath: AssetPath
@@ -92,6 +94,7 @@ class AssetManager(
 
         val entry = cache[key] ?: run {
             val resource = loader()
+
             AssetEntry(resource).also {
                 cache[key] = it
             }
@@ -130,6 +133,7 @@ class AssetManager(
             release(key, entry)
         }
     }
+
     internal fun adoptShader(
         vertexPath: AssetPath,
         fragmentPath: AssetPath,
@@ -169,13 +173,18 @@ class AssetManager(
         vertexPath: AssetPath,
         fragmentPath: AssetPath
     ): AssetHandle<ShaderProgram>? {
-        val key = AssetKey.ShaderKey(vertexPath, fragmentPath)
+        val key = AssetKey.ShaderKey(
+            vertexPath,
+            fragmentPath
+        )
+
         return tryAcquire(key)
     }
 
     private fun <T : GPUResource> tryAcquire(
         key: AssetKey
     ): AssetHandle<T>? = synchronized(lock) {
+
         ensureOpen()
 
         val entry = cache[key] ?: return@synchronized null
@@ -195,9 +204,8 @@ class AssetManager(
         entry: AssetEntry
     ) {
         synchronized(lock) {
-            if (closed) return
-
-            // Ignore stale handles.
+            // Do not reject releases just because the manager is closed.
+            // Outstanding handles must still release their references.
             if (cache[key] !== entry) return
 
             check(entry.references > 0) {
@@ -301,6 +309,10 @@ class AssetManager(
     ) {
         if (entry.references != 0 || entry.pinned) return
 
+        // Remove before disposal so a failed dispose cannot leave
+        // a stale resource available for future acquisition.
+        if (cache[key] !== entry) return
+
         cache.remove(key)
 
         entry.resource.dispose()
@@ -313,26 +325,47 @@ class AssetManager(
     }
 
     override fun close() {
-        synchronized(lock) {
+        val resourcesToDispose = synchronized(lock) {
             if (closed) return
+
             closed = true
 
-            var failure: Exception? = null
-            for (entry in cache.values.toList().asReversed()) {
-                try {
-                    entry.resource.dispose()
-                } catch (exception: Exception) {
-                    if (failure == null) {
-                        failure = RuntimeException("One or more assets failed to dispose")
-                    }
+            val disposableEntries = mutableListOf<GPUResource>()
 
-                    failure.addSuppressed(exception)
+            val iterator = cache.entries.iterator()
+
+            while (iterator.hasNext()) {
+                val entry = iterator.next().value
+
+                // Pinned resources lose their implicit ownership
+                // during manager shutdown.
+                entry.pinned = false
+
+                if (entry.references == 0) {
+                    disposableEntries.add(entry.resource)
+                    iterator.remove()
                 }
             }
 
-            cache.clear()
-
-            failure?.let { throw it }
+            disposableEntries
         }
+
+        var failure: RuntimeException? = null
+
+        resourcesToDispose.forEach { resource ->
+            try {
+                resource.dispose()
+            } catch (exception: Throwable) {
+                if (failure == null) {
+                    failure = RuntimeException(
+                        "One or more assets failed to dispose"
+                    )
+                }
+
+                failure.addSuppressed(exception)
+            }
+        }
+
+        failure?.let { throw it }
     }
 }
