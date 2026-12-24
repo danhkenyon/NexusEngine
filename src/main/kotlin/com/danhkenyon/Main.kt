@@ -1,24 +1,11 @@
 package com.danhkenyon
 
-import com.danhkenyon.engine.*
-import com.danhkenyon.engine.assets.*
-import com.danhkenyon.engine.testing.*
-import com.danhkenyon.engine.window.WindowConfig
+import com.danhkenyon.engine.Engine
 
+/**
+ * Minimal desktop entry point. Replace or extend this configuration when
+ * embedding NexusEngine into an application.
+ */
 fun main() {
-    val engine = Engine(
-        EngineConfig(
-            renderAPI = RenderAPI.OPENGL,
-            window = WindowConfig(
-                title = "Nexus Engine",
-                width = 1280,
-                height = 720
-            )
-        )
-    )
-
-    val assetManager = AssetManager(RenderAPI.OPENGL)
-    engine.registerModule(AssetManagerLifecycleTestModule(assetManager))
-
-    engine.run()
+    Engine().run()
 }
