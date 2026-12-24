@@ -38,6 +38,7 @@ class Entity internal constructor(
 
     fun setParent(newParent: Entity?) {
         checkAlive()
+        newParent?.checkAlive()
         require(newParent == null || newParent.scene === scene) {
             "Entities can only be parented to another entity in the same scene."
         }
