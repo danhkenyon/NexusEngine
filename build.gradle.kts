@@ -22,7 +22,9 @@ val lwjglNatives = run {
     val arch = System.getProperty("os.arch").lowercase()
 
     when {
+        os.contains("win") && (arch == "aarch64" || arch == "arm64") -> "natives-windows-arm64"
         os.contains("win") -> "natives-windows"
+        os.contains("linux") && (arch == "aarch64" || arch == "arm64") -> "natives-linux-arm64"
         os.contains("linux") -> "natives-linux"
         os.contains("mac") && (arch == "aarch64" || arch == "arm64") -> "natives-macos-arm64"
         os.contains("mac") -> "natives-macos"
@@ -33,12 +35,13 @@ val lwjglNatives = run {
 dependencies {
     implementation(platform("org.lwjgl:lwjgl-bom:$lwjglVersion"))
 
-    // Keep the core runtime focused. Add optional LWJGL modules alongside the
-    // engine feature that needs them rather than shipping every binding by default.
+    // Core desktop runtime. Keep optional LWJGL bindings opt-in as engine
+    // features are implemented; Vulkan is currently an API placeholder.
     implementation("org.lwjgl:lwjgl")
     implementation("org.lwjgl:lwjgl-glfw")
     implementation("org.lwjgl:lwjgl-opengl")
     implementation("org.lwjgl:lwjgl-stb")
+    implementation("org.lwjgl:lwjgl-vulkan")
 
     runtimeOnly("org.lwjgl:lwjgl::$lwjglNatives")
     runtimeOnly("org.lwjgl:lwjgl-glfw::$lwjglNatives")
@@ -46,8 +49,8 @@ dependencies {
     runtimeOnly("org.lwjgl:lwjgl-stb::$lwjglNatives")
 
     testImplementation(kotlin("test-junit5"))
-    testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:5.13.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.13.4")
 }
 
 tasks.test {
