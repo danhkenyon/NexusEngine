@@ -29,9 +29,13 @@ class Scene(val name: String = "Scene") {
 
     fun removeEntity(entity: Entity): Boolean {
         if (entitiesById[entity.id] !== entity) return false
-        entitiesById.remove(entity.id)
-        entity.markDestroyed()
+        entity.destroy()
         return true
+    }
+
+    internal fun unregisterEntity(entity: Entity) {
+        if (entitiesById[entity.id] === entity) entitiesById.remove(entity.id)
+        entity.markDestroyed()
     }
 
     fun activate() {
