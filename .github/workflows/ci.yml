@@ -36,7 +36,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build and test
-        run: ./gradlew build
+        run: bash ./gradlew build
         if: runner.os != 'Windows'
 
       - name: Build and test (Windows)
