@@ -52,6 +52,10 @@ The sample entry point opens a basic NexusEngine window. It is intentionally kep
 Register an `EngineModule` before calling `run()`:
 
 ```kotlin
+import com.danhkenyon.engine.Engine
+import com.danhkenyon.engine.core.EngineContext
+import com.danhkenyon.engine.core.EngineModule
+
 class GameModule : EngineModule {
     override fun onUpdate(context: EngineContext, deltaTime: Double) {
         // Update application state.
