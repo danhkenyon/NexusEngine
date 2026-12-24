@@ -97,7 +97,7 @@ class Entity internal constructor(
         componentList.toList().asReversed().forEach { removeComponent(it) }
         parentEntity?.childEntities?.remove(this)
         parentEntity = null
-        scene.removeEntity(this)
+        scene.unregisterEntity(this)
     }
 
     internal fun attachComponents() {
