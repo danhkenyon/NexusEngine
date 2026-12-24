@@ -6,9 +6,13 @@ import com.danhkenyon.engine.core.EngineModule
 /**
  * Optional engine module that owns scenes and forwards engine callbacks to
  * the currently active scene. Register it with Engine before starting.
+ *
+ * Scenes may be assembled before engine startup; component onAttach callbacks
+ * are deferred until the module receives onInitialize.
  */
 class SceneManager : EngineModule {
     private val scenesByName = LinkedHashMap<String, Scene>()
+    private var initialized = false
 
     var activeScene: Scene? = null
         private set
@@ -32,24 +36,31 @@ class SceneManager : EngineModule {
             ?: throw IllegalArgumentException("No scene named '$name' is registered.")
         if (activeScene === next) return
 
-        activeScene?.deactivate()
+        if (initialized) activeScene?.deactivate()
         activeScene = next
-        try {
-            next.activate()
-        } catch (exception: Throwable) {
-            activeScene = null
-            throw exception
+        if (initialized) {
+            try {
+                next.activate()
+            } catch (exception: Throwable) {
+                activeScene = null
+                throw exception
+            }
         }
     }
 
     fun removeScene(name: String): Boolean {
         val scene = scenesByName.remove(name) ?: return false
         if (activeScene === scene) {
-            scene.deactivate()
+            if (initialized) scene.deactivate()
             activeScene = null
         }
         scene.clear()
         return true
+    }
+
+    override fun onInitialize(context: EngineContext) {
+        initialized = true
+        activeScene?.activate()
     }
 
     override fun onFixedUpdate(context: EngineContext, fixedDeltaTime: Double) {
@@ -67,6 +78,7 @@ class SceneManager : EngineModule {
     override fun onShutdown(context: EngineContext) {
         activeScene?.deactivate()
         activeScene = null
+        initialized = false
         scenesByName.values.forEach { it.clear() }
         scenesByName.clear()
     }
