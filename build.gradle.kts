@@ -2,6 +2,7 @@ import org.gradle.api.GradleException
 
 plugins {
     kotlin("jvm") version "2.2.20"
+    application
 }
 
 group = "com.danhkenyon"
@@ -9,6 +10,10 @@ version = "0.1"
 
 repositories {
     mavenCentral()
+}
+
+application {
+    mainClass.set("com.danhkenyon.MainKt")
 }
 
 val lwjglVersion = "3.4.3"
