@@ -90,3 +90,41 @@ The planned architecture is general-purpose 2D/3D, with layered APIs:
 3. Optional modules and backend implementations so applications can choose the systems they need.
 
 See the repository issues and pull requests for current implementation status.
+
+
+## Scenes, entities and components
+
+The optional scene system provides a lightweight object/component workflow without forcing applications to use it. Register a `SceneManager` as an engine module, prepare scenes before startup, and attach behaviours to entities:
+
+```kotlin
+import com.danhkenyon.engine.Engine
+import com.danhkenyon.engine.core.EngineContext
+import com.danhkenyon.engine.core.EngineModule
+import com.danhkenyon.engine.scene.Component
+import com.danhkenyon.engine.scene.Scene
+import com.danhkenyon.engine.scene.SceneManager
+import com.danhkenyon.engine.scene.Vector3
+
+class PlayerController : Component() {
+    override fun onUpdate(deltaTime: Double) {
+        // Read input and update entity?.transform here.
+    }
+}
+
+fun main() {
+    val scenes = SceneManager()
+    val gameplay = Scene("Gameplay")
+    val player = gameplay.createEntity("Player")
+    player.transform.position = Vector3(0f, 1f, 0f)
+    player.addComponent(PlayerController())
+    scenes.addScene(gameplay, makeActive = true)
+
+    val engine = Engine()
+    engine.registerModule(scenes)
+    engine.run()
+}
+```
+
+Components receive attach/detach, fixed-update, update and render callbacks. The scene manager activates the selected scene when the engine module initialises, so component attachment happens after the engine has created its window and renderer. Entities support parent/child organisation, local transforms, activation, component lookup and recursive destruction.
+
+The transform values are currently local-space data containers; parent transform composition, cameras, scene serialization and renderer integration are follow-on work. The scene system is optional and does not change the lower-level rendering APIs.
