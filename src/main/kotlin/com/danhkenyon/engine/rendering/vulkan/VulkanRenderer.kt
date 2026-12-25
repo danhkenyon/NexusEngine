@@ -1,62 +1,371 @@
 package com.danhkenyon.engine.rendering.vulkan
 
 import com.danhkenyon.engine.RenderAPI
-import com.danhkenyon.engine.rendering.RenderContext
-import com.danhkenyon.engine.rendering.Renderer
-import com.danhkenyon.engine.rendering.RendererCapabilities
-import com.danhkenyon.engine.rendering.RendererState
+import com.danhkenyon.engine.rendering.*
+import com.danhkenyon.engine.window.vulkan.VulkanWindow
+import org.lwjgl.glfw.GLFWVulkan.glfwGetRequiredInstanceExtensions
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.vulkan.*
+import org.lwjgl.vulkan.KHRSurface.*
+import org.lwjgl.vulkan.KHRSwapchain.*
+import org.lwjgl.vulkan.VK10.*
 
+/**
+ * Vulkan 1.0 swapchain renderer. This implementation owns instance/device/surface,
+ * swapchain images, render pass, framebuffers, command buffers and frame sync.
+ * The current render pass clears and presents; Vulkan mesh pipelines are a follow-up.
+ */
 class VulkanRenderer : Renderer {
-    override var state: RendererState = RendererState.NEW
+    override var state = RendererState.NEW
         private set
     override var capabilities: RendererCapabilities? = null
         private set
     private var context: RenderContext? = null
+    private var instance: VkInstance? = null
+    private var surface = VK_NULL_HANDLE
+    private var physical: VkPhysicalDevice? = null
+    private var device: VkDevice? = null
+    private var graphicsQueue: VkQueue? = null
+    private var presentQueue: VkQueue? = null
+    private var graphicsFamily = -1
+    private var presentFamily = -1
+    private var swapchain = VK_NULL_HANDLE
+    private var format = VK_FORMAT_UNDEFINED
+    private var width = 0
+    private var height = 0
+    private var renderPass = VK_NULL_HANDLE
+    private var commandPool = VK_NULL_HANDLE
+    private val images = mutableListOf<Long>()
+    private val views = mutableListOf<Long>()
+    private val framebuffers = mutableListOf<Long>()
+    private val commands = mutableListOf<VkCommandBuffer>()
+    private val imageAvailable = LongArray(FRAMES)
+    private val renderFinished = LongArray(FRAMES)
+    private val fences = LongArray(FRAMES)
+    private var imagesInFlight = LongArray(0)
+    private var frame = 0
+    private var imageIndex = 0
+    private var activeFrame = false
 
     override fun initialize(context: RenderContext) {
-        check(state == RendererState.NEW) { "Vulkan renderer has already been initialized." }
-        require(context.config.renderAPI == RenderAPI.VULKAN) { "VulkanRenderer requires RenderAPI.VULKAN." }
-        require(context.window.isCreated) { "The GLFW window must be created before initializing Vulkan." }
-
+        check(state == RendererState.NEW)
+        require(context.config.renderAPI == RenderAPI.VULKAN)
+        require(context.window is VulkanWindow && context.window.isCreated)
+        this.context = context
         state = RendererState.INITIALIZING
-
         try {
-            this.context = context
-
-            // Vulkan instance, physical device, logical device,
-            // surface and swapchain initialization will be implemented
-            // in the Vulkan implementation stage.
-
-            throw UnsupportedOperationException("Vulkan rendering has not been implemented yet.")
-        } catch (exception: Exception) {
+            createInstance()
+            surface = (context.window as VulkanWindow).createSurface(checkNotNull(instance))
+            selectDevice()
+            createDevice()
+            createSwapchain()
+            createViews()
+            createRenderPass()
+            createFramebuffers()
+            createCommands()
+            createSync()
+            val properties = VkPhysicalDeviceProperties.calloc()
+            try {
+                vkGetPhysicalDeviceProperties(checkNotNull(physical), properties)
+                capabilities = RendererCapabilities(
+                    RenderAPI.VULKAN, "1.0", "Vulkan", properties.deviceNameString(),
+                    context.config.window.vsync, true, true, true,
+                    properties.limits().maxImageDimension2D()
+                )
+                context.engine.logger.info("Vulkan renderer initialised: ${properties.deviceNameString()}")
+            } finally { properties.free() }
+            state = RendererState.READY
+        } catch (failure: Throwable) {
             state = RendererState.FAILED
+            release()
             this.context = null
-            throw exception
+            throw failure
+        }
+    }
+
+    private fun createInstance() = MemoryStack.stackPush().use { s ->
+        val extensions = glfwGetRequiredInstanceExtensions(s)
+            ?: error("GLFW did not return Vulkan surface extensions.")
+        val app = VkApplicationInfo.calloc(s).sType(VK_STRUCTURE_TYPE_APPLICATION_INFO)
+            .pApplicationName(s.UTF8("NexusEngine")).applicationVersion(VK_MAKE_VERSION(0, 1, 0))
+            .pEngineName(s.UTF8("NexusEngine")).engineVersion(VK_MAKE_VERSION(0, 1, 0))
+            .apiVersion(VK_API_VERSION_1_0)
+        val info = VkInstanceCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO)
+            .pApplicationInfo(app).ppEnabledExtensionNames(extensions)
+        val out = s.mallocPointer(1)
+        checkVk(vkCreateInstance(info, null, out), "create instance")
+        instance = VkInstance(out[0], info)
+    }
+
+    private fun selectDevice() = MemoryStack.stackPush().use { s ->
+        val count = s.ints(0)
+        checkVk(vkEnumeratePhysicalDevices(checkNotNull(instance), count, null), "enumerate physical devices")
+        require(count[0] > 0) { "No Vulkan physical devices are available." }
+        val handles = s.mallocPointer(count[0])
+        checkVk(vkEnumeratePhysicalDevices(checkNotNull(instance), count, handles), "read physical devices")
+        for (n in 0 until count[0]) {
+            val candidate = VkPhysicalDevice(handles[n], checkNotNull(instance))
+            val queueCount = s.ints(0)
+            vkGetPhysicalDeviceQueueFamilyProperties(candidate, queueCount, null)
+            val queues = VkQueueFamilyProperties.calloc(queueCount[0], s)
+            vkGetPhysicalDeviceQueueFamilyProperties(candidate, queueCount, queues)
+            var graphics = -1
+            var present = -1
+            for (i in 0 until queueCount[0]) {
+                if (queues[i].queueCount() > 0 && queues[i].queueFlags() and VK_QUEUE_GRAPHICS_BIT != 0) graphics = i
+                val supported = s.ints(VK_FALSE)
+                if (vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface, supported) == VK_SUCCESS && supported[0] == VK_TRUE) present = i
+            }
+            if (graphics < 0 || present < 0) continue
+            val extCount = s.ints(0)
+            if (vkEnumerateDeviceExtensionProperties(candidate, null as java.nio.ByteBuffer?, extCount, null) != VK_SUCCESS) continue
+            val extensions = VkExtensionProperties.calloc(extCount[0], s)
+            if (vkEnumerateDeviceExtensionProperties(candidate, null as java.nio.ByteBuffer?, extCount, extensions) != VK_SUCCESS) continue
+            if ((0 until extCount[0]).none { extensions[it].extensionNameString() == VK_KHR_SWAPCHAIN_EXTENSION_NAME }) continue
+            physical = candidate
+            graphicsFamily = graphics
+            presentFamily = present
+            return@use
+        }
+        error("No Vulkan device supports graphics, presentation and VK_KHR_swapchain.")
+    }
+
+    private fun createDevice() = MemoryStack.stackPush().use { s ->
+        val families = intArrayOf(graphicsFamily, presentFamily).distinct()
+        val priority = s.floats(1f)
+        val queues = VkDeviceQueueCreateInfo.calloc(families.size, s)
+        families.forEachIndexed { i, family ->
+            queues[i].sType(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO).queueFamilyIndex(family).pQueuePriorities(priority)
+        }
+        val info = VkDeviceCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
+            .pQueueCreateInfos(queues).pEnabledFeatures(VkPhysicalDeviceFeatures.calloc(s))
+            .ppEnabledExtensionNames(s.pointers(s.UTF8(VK_KHR_SWAPCHAIN_EXTENSION_NAME)))
+        val out = s.mallocPointer(1)
+        checkVk(vkCreateDevice(checkNotNull(physical), info, null, out), "create logical device")
+        val d = VkDevice(out[0], checkNotNull(physical), info)
+        device = d
+        val q = s.mallocPointer(1)
+        vkGetDeviceQueue(d, graphicsFamily, 0, q); graphicsQueue = VkQueue(q[0], d)
+        vkGetDeviceQueue(d, presentFamily, 0, q); presentQueue = VkQueue(q[0], d)
+    }
+
+    private fun createSwapchain() = MemoryStack.stackPush().use { s ->
+        val p = checkNotNull(physical)
+        val caps = VkSurfaceCapabilitiesKHR.calloc(s)
+        checkVk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p, surface, caps), "query surface capabilities")
+        val fc = s.ints(0)
+        checkVk(vkGetPhysicalDeviceSurfaceFormatsKHR(p, surface, fc, null), "query surface formats")
+        require(fc[0] > 0) { "Surface has no supported formats." }
+        val formats = VkSurfaceFormatKHR.calloc(fc[0], s)
+        checkVk(vkGetPhysicalDeviceSurfaceFormatsKHR(p, surface, fc, formats), "read surface formats")
+        var chosenFormat = formats[0].format()
+        var colorSpace = formats[0].colorSpace()
+        for (i in 0 until fc[0]) if (formats[i].format() == VK_FORMAT_B8G8R8A8_SRGB && formats[i].colorSpace() == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+            chosenFormat = formats[i].format(); colorSpace = formats[i].colorSpace(); break
+        }
+        val mc = s.ints(0)
+        checkVk(vkGetPhysicalDeviceSurfacePresentModesKHR(p, surface, mc, null), "query present modes")
+        val modes = s.mallocInt(mc[0])
+        checkVk(vkGetPhysicalDeviceSurfacePresentModesKHR(p, surface, mc, modes), "read present modes")
+        var presentMode = VK_PRESENT_MODE_FIFO_KHR
+        if (!checkNotNull(context).config.window.vsync) for (i in 0 until mc[0]) {
+            if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) presentMode = VK_PRESENT_MODE_MAILBOX_KHR
+            else if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR && presentMode == VK_PRESENT_MODE_FIFO_KHR) presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR
+        }
+        val current = caps.currentExtent()
+        width = if (current.width() != -1) current.width() else checkNotNull(context).window.framebufferWidth.coerceIn(caps.minImageExtent().width(), caps.maxImageExtent().width())
+        height = if (current.height() != -1) current.height() else checkNotNull(context).window.framebufferHeight.coerceIn(caps.minImageExtent().height(), caps.maxImageExtent().height())
+        val count = (caps.minImageCount() + 1).let { if (caps.maxImageCount() > 0) minOf(it, caps.maxImageCount()) else it }
+        val sharing = s.ints(graphicsFamily, presentFamily)
+        val info = VkSwapchainCreateInfoKHR.calloc(s).sType(VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR)
+            .surface(surface).minImageCount(count).imageFormat(chosenFormat).imageColorSpace(colorSpace)
+            .imageExtent { it.width(width).height(height) }.imageArrayLayers(1)
+            .imageUsage(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT).preTransform(caps.currentTransform())
+            .compositeAlpha(VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR).presentMode(presentMode).clipped(true)
+        if (graphicsFamily != presentFamily) info.imageSharingMode(VK_SHARING_MODE_CONCURRENT).pQueueFamilyIndices(sharing)
+        else info.imageSharingMode(VK_SHARING_MODE_EXCLUSIVE)
+        val out = s.mallocLong(1)
+        checkVk(vkCreateSwapchainKHR(checkNotNull(device), info, null, out), "create swapchain")
+        swapchain = out[0]; format = chosenFormat
+        val imageCount = s.ints(0)
+        checkVk(vkGetSwapchainImagesKHR(checkNotNull(device), swapchain, imageCount, null), "query swapchain images")
+        val imageHandles = s.mallocLong(imageCount[0])
+        checkVk(vkGetSwapchainImagesKHR(checkNotNull(device), swapchain, imageCount, imageHandles), "read swapchain images")
+        images.clear()
+        for (i in 0 until imageCount[0]) images += imageHandles[i]
+        imagesInFlight = LongArray(imageCount[0])
+    }
+
+    private fun createViews() = MemoryStack.stackPush().use { s ->
+        for (image in images) {
+            val info = VkImageViewCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                .image(image).viewType(VK_IMAGE_VIEW_TYPE_2D).format(format)
+            info.components().r(VK_COMPONENT_SWIZZLE_IDENTITY).g(VK_COMPONENT_SWIZZLE_IDENTITY).b(VK_COMPONENT_SWIZZLE_IDENTITY).a(VK_COMPONENT_SWIZZLE_IDENTITY)
+            info.subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1)
+            val out = s.mallocLong(1)
+            checkVk(vkCreateImageView(checkNotNull(device), info, null, out), "create image view")
+            views += out[0]
+        }
+    }
+
+    private fun createRenderPass() = MemoryStack.stackPush().use { s ->
+        val attachment = VkAttachmentDescription.calloc(1, s)
+        attachment[0].format(format).samples(VK_SAMPLE_COUNT_1_BIT).loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR)
+            .storeOp(VK_ATTACHMENT_STORE_OP_STORE).stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+            .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE).initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
+            .finalLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+        val color = VkAttachmentReference.calloc(1, s)
+        color[0].attachment(0).layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+        val subpass = VkSubpassDescription.calloc(1, s)
+        subpass[0].pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS).colorAttachmentCount(1).pColorAttachments(color)
+        val dependency = VkSubpassDependency.calloc(1, s)
+        dependency[0].srcSubpass(VK_SUBPASS_EXTERNAL).dstSubpass(0)
+            .srcStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT).dstStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+            .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
+        val info = VkRenderPassCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
+            .pAttachments(attachment).pSubpasses(subpass).pDependencies(dependency)
+        val out = s.mallocLong(1)
+        checkVk(vkCreateRenderPass(checkNotNull(device), info, null, out), "create render pass")
+        renderPass = out[0]
+    }
+
+    private fun createFramebuffers() = MemoryStack.stackPush().use { s ->
+        for (view in views) {
+            val info = VkFramebufferCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO)
+                .renderPass(renderPass).pAttachments(s.longs(view)).width(width).height(height).layers(1)
+            val out = s.mallocLong(1)
+            checkVk(vkCreateFramebuffer(checkNotNull(device), info, null, out), "create framebuffer")
+            framebuffers += out[0]
+        }
+    }
+
+    private fun createCommands() = MemoryStack.stackPush().use { s ->
+        val pool = VkCommandPoolCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
+            .flags(VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT).queueFamilyIndex(graphicsFamily)
+        val out = s.mallocLong(1)
+        checkVk(vkCreateCommandPool(checkNotNull(device), pool, null, out), "create command pool")
+        commandPool = out[0]
+        val allocation = VkCommandBufferAllocateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
+            .commandPool(commandPool).level(VK_COMMAND_BUFFER_LEVEL_PRIMARY).commandBufferCount(FRAMES)
+        val buffers = s.mallocPointer(FRAMES)
+        checkVk(vkAllocateCommandBuffers(checkNotNull(device), allocation, buffers), "allocate command buffers")
+        repeat(FRAMES) { commands += VkCommandBuffer(buffers[it], checkNotNull(device)) }
+    }
+
+    private fun createSync() = MemoryStack.stackPush().use { s ->
+        val semaphore = VkSemaphoreCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO)
+        val fence = VkFenceCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO).flags(VK_FENCE_CREATE_SIGNALED_BIT)
+        val out = s.mallocLong(1)
+        repeat(FRAMES) { i ->
+            checkVk(vkCreateSemaphore(checkNotNull(device), semaphore, null, out), "create acquire semaphore"); imageAvailable[i] = out[0]
+            checkVk(vkCreateSemaphore(checkNotNull(device), semaphore, null, out), "create render semaphore"); renderFinished[i] = out[0]
+            checkVk(vkCreateFence(checkNotNull(device), fence, null, out), "create frame fence"); fences[i] = out[0]
         }
     }
 
     override fun beginFrame() {
-        check(state == RendererState.READY) { "Vulkan renderer is not ready." }
-
-        // Acquire swapchain image and begin command recording.
+        check(state == RendererState.READY)
+        val d = checkNotNull(device)
+        checkVk(vkWaitForFences(d, fences[frame], true, Long.MAX_VALUE), "wait for frame fence")
+        MemoryStack.stackPush().use { s ->
+            val index = s.ints(0)
+            val acquired = vkAcquireNextImageKHR(d, swapchain, Long.MAX_VALUE, imageAvailable[frame], VK_NULL_HANDLE, index)
+            if (acquired == VK_ERROR_OUT_OF_DATE_KHR) { recreateSwapchain(); return }
+            check(acquired == VK_SUCCESS || acquired == VK_SUBOPTIMAL_KHR) { "Acquire swapchain image failed: $acquired" }
+            imageIndex = index[0]
+            if (imagesInFlight[imageIndex] != VK_NULL_HANDLE) checkVk(vkWaitForFences(d, imagesInFlight[imageIndex], true, Long.MAX_VALUE), "wait for image fence")
+            imagesInFlight[imageIndex] = fences[frame]
+            checkVk(vkResetFences(d, fences[frame]), "reset frame fence")
+            val command = commands[frame]
+            checkVk(vkResetCommandBuffer(command, 0), "reset command buffer")
+            checkVk(vkBeginCommandBuffer(command, VkCommandBufferBeginInfo.calloc(s).sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)), "begin command buffer")
+            val settings = checkNotNull(context).settings
+            val clear = VkClearValue.calloc(1, s)
+            clear[0].color().float32(0, settings.clearRed).float32(1, settings.clearGreen).float32(2, settings.clearBlue).float32(3, settings.clearAlpha)
+            val pass = VkRenderPassBeginInfo.calloc(s).sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
+                .renderPass(renderPass).framebuffer(framebuffers[imageIndex])
+                .renderArea { it.offset { o -> o.set(0, 0) }.extent { e -> e.set(width, height) } }.pClearValues(clear)
+            vkCmdBeginRenderPass(command, pass, VK_SUBPASS_CONTENTS_INLINE)
+            vkCmdEndRenderPass(command)
+            checkVk(vkEndCommandBuffer(command), "end command buffer")
+            activeFrame = true
+            state = RendererState.FRAME_STARTED
+        }
     }
 
     override fun endFrame() {
-        check(state == RendererState.FRAME_STARTED) { "No Vulkan frame is currently active." }
+        check(state == RendererState.FRAME_STARTED && activeFrame)
+        MemoryStack.stackPush().use { s ->
+            val wait = s.longs(imageAvailable[frame])
+            val signal = s.longs(renderFinished[frame])
+            val submit = VkSubmitInfo.calloc(s).sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
+                .pWaitSemaphores(wait).pWaitDstStageMask(s.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
+                .pCommandBuffers(s.pointers(commands[frame].address())).pSignalSemaphores(signal)
+            checkVk(vkQueueSubmit(checkNotNull(graphicsQueue), submit, fences[frame]), "submit graphics queue")
+            val present = VkPresentInfoKHR.calloc(s).sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR)
+                .pWaitSemaphores(signal).pSwapchains(s.longs(swapchain)).pImageIndices(s.ints(imageIndex))
+            val result = vkQueuePresentKHR(checkNotNull(presentQueue), present)
+            if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) recreateSwapchain()
+            else checkVk(result, "present swapchain image")
+        }
+        activeFrame = false
+        frame = (frame + 1) % FRAMES
+        state = RendererState.READY
+    }
 
-        // Submit command buffer and present swapchain image.
+    private fun recreateSwapchain() {
+        val window = checkNotNull(context).window
+        if (window.framebufferWidth == 0 || window.framebufferHeight == 0) return
+        checkVk(vkDeviceWaitIdle(checkNotNull(device)), "wait for device before resize")
+        destroySwapchain()
+        createSwapchain(); createViews(); createRenderPass(); createFramebuffers()
+    }
+
+    private fun destroySwapchain() {
+        val d = device ?: return
+        framebuffers.forEach { vkDestroyFramebuffer(d, it, null) }; framebuffers.clear()
+        if (renderPass != VK_NULL_HANDLE) vkDestroyRenderPass(d, renderPass, null)
+        renderPass = VK_NULL_HANDLE
+        views.forEach { vkDestroyImageView(d, it, null) }; views.clear()
+        if (swapchain != VK_NULL_HANDLE) vkDestroySwapchainKHR(d, swapchain, null)
+        swapchain = VK_NULL_HANDLE
+        images.clear()
+    }
+
+    private fun release() {
+        val d = device
+        if (d != null) {
+            vkDeviceWaitIdle(d)
+            destroySwapchain()
+            commands.clear()
+            if (commandPool != VK_NULL_HANDLE) vkDestroyCommandPool(d, commandPool, null)
+            commandPool = VK_NULL_HANDLE
+            repeat(FRAMES) { i ->
+                if (fences[i] != VK_NULL_HANDLE) vkDestroyFence(d, fences[i], null)
+                if (renderFinished[i] != VK_NULL_HANDLE) vkDestroySemaphore(d, renderFinished[i], null)
+                if (imageAvailable[i] != VK_NULL_HANDLE) vkDestroySemaphore(d, imageAvailable[i], null)
+                fences[i] = VK_NULL_HANDLE; renderFinished[i] = VK_NULL_HANDLE; imageAvailable[i] = VK_NULL_HANDLE
+            }
+            vkDestroyDevice(d, null)
+        }
+        device = null; graphicsQueue = null; presentQueue = null; physical = null
+        if (surface != VK_NULL_HANDLE && instance != null) vkDestroySurfaceKHR(checkNotNull(instance), surface, null)
+        surface = VK_NULL_HANDLE
+        instance?.let { vkDestroyInstance(it, null) }; instance = null
+        capabilities = null
     }
 
     override fun shutdown() {
-        if (state == RendererState.SHUTDOWN || state == RendererState.NEW) {
-            state = RendererState.SHUTDOWN
-            return
-        }
-
+        if (state == RendererState.SHUTDOWN) return
         state = RendererState.SHUTTING_DOWN
-        capabilities = null
+        release()
         context = null
-
         state = RendererState.SHUTDOWN
     }
+
+    private fun checkVk(result: Int, action: String) {
+        check(result == VK_SUCCESS) { "Vulkan failed to $action (VkResult=$result)." }
+    }
+
+    companion object { private const val FRAMES = 2 }
 }
