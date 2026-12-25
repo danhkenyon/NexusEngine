@@ -100,25 +100,25 @@ class Matrix4 private constructor(private val values: FloatArray) {
 
         fun translation(value: Vector3): Matrix4 = create().also {
             it[0, 3] = value.x; it[1, 3] = value.y; it[2, 3] = value.z
-        }
+        }.build()
 
         fun scale(value: Vector3): Matrix4 = create().also {
             it[0, 0] = value.x; it[1, 1] = value.y; it[2, 2] = value.z
-        }
+        }.build()
 
         fun rotationX(radians: Float): Matrix4 {
             val c = cos(radians); val s = sin(radians)
-            return create().also { it[1, 1] = c; it[1, 2] = -s; it[2, 1] = s; it[2, 2] = c }
+            return create().also { it[1, 1] = c; it[1, 2] = -s; it[2, 1] = s; it[2, 2] = c }.build()
         }
 
         fun rotationY(radians: Float): Matrix4 {
             val c = cos(radians); val s = sin(radians)
-            return create().also { it[0, 0] = c; it[0, 2] = s; it[2, 0] = -s; it[2, 2] = c }
+            return create().also { it[0, 0] = c; it[0, 2] = s; it[2, 0] = -s; it[2, 2] = c }.build()
         }
 
         fun rotationZ(radians: Float): Matrix4 {
             val c = cos(radians); val s = sin(radians)
-            return create().also { it[0, 0] = c; it[0, 1] = -s; it[1, 0] = s; it[1, 1] = c }
+            return create().also { it[0, 0] = c; it[0, 1] = -s; it[1, 0] = s; it[1, 1] = c }.build()
         }
 
         /** OpenGL right-handed perspective projection with a -Z forward view direction. */
@@ -133,7 +133,7 @@ class Matrix4 private constructor(private val values: FloatArray) {
                 it[2, 2] = (far + near) / (near - far)
                 it[2, 3] = (2f * far * near) / (near - far)
                 it[3, 2] = -1f
-            }
+            }.build()
         }
 
         /** OpenGL orthographic projection. */
@@ -146,7 +146,7 @@ class Matrix4 private constructor(private val values: FloatArray) {
                 it[0, 3] = -(right + left) / (right - left)
                 it[1, 3] = -(top + bottom) / (top - bottom)
                 it[2, 3] = -(far + near) / (far - near)
-            }
+            }.build()
         }
 
         private fun create(): MutableMatrix = MutableMatrix()
