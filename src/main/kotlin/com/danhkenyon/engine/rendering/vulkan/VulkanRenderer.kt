@@ -127,7 +127,7 @@ class VulkanRenderer : Renderer {
                     ) {
                         graphics = i
                     }
-                    supported[0] = VK_FALSE
+                    supported.put(0, VK_FALSE)
                     val surfaceResult = vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface, supported)
                     if (surfaceResult == VK_SUCCESS && supported[0] == VK_TRUE) present = i
                 }
