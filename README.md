@@ -189,3 +189,29 @@ engine.registerModule(physics)
 ```
 
 Dynamic 2D bodies are root entities so their velocity and positional correction have unambiguous world-space semantics. This is a deliberately small 2D solver; it is not a 3D physics engine or a replacement for a dedicated physics backend.
+
+
+## Vulkan backend foundation
+
+Select Vulkan with `EngineConfig(renderAPI = RenderAPI.VULKAN)`. The GLFW window requests a no-client-API surface and the Vulkan renderer creates an instance, selects a graphics/presentation-capable physical device, creates a logical device and swapchain, and owns image views, a clear render pass, framebuffers, command buffers, semaphores and fences. It also handles swapchain recreation after out-of-date presentation results.
+
+This is the first Vulkan presentation milestone, not yet feature parity with OpenGL: the current Vulkan render pass clears and presents the swapchain but does not yet create graphics pipelines or Vulkan mesh, shader, texture, or framebuffer resources. The existing `MeshFactory`, `ShaderAssetLoader`, and `FramebufferFactory` therefore remain OpenGL-only. Vulkan initialization requires a working Vulkan loader, driver and GLFW-compatible surface support.
+
+Run the Vulkan presentation smoke test on a machine with a Vulkan loader/driver:
+
+```bash
+./gradlew runVulkanSmoke
+```
+
+The window should clear to a dark blue colour and continue presenting until closed. This is the practical runtime check for the current swapchain backend; the game samples still use OpenGL until Vulkan graphics pipelines and resource factories are implemented.
+
+
+## Perspective 3D game showcase
+
+Run the additional perspective-camera game:
+
+```bash
+./gradlew runSkybound
+```
+
+On Windows use `gradlew.bat runSkybound`. Skybound is a small 3D arena collection game with a perspective chase camera, player movement, boost, obstacles, animated energy cores, score/win state and restart. Controls: WASD or arrow keys to move, Shift to boost, R to restart, Escape to quit. It exercises the current scene, transform, camera, mesh, material, input, component-update and render-pipeline APIs through the OpenGL backend.

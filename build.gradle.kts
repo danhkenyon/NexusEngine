@@ -35,8 +35,7 @@ val lwjglNatives = run {
 dependencies {
     implementation(platform("org.lwjgl:lwjgl-bom:$lwjglVersion"))
 
-    // Core desktop runtime. Keep optional LWJGL bindings opt-in as engine
-    // features are implemented; Vulkan is currently an API placeholder.
+    // Desktop runtime and native GLFW/OpenGL bindings. Vulkan calls use LWJGL's Vulkan binding.
     implementation("org.lwjgl:lwjgl")
     implementation("org.lwjgl:lwjgl-glfw")
     implementation("org.lwjgl:lwjgl-opengl")
@@ -63,6 +62,22 @@ tasks.register<JavaExec>("runCollectathon") {
     description = "Runs the playable NexusEngine Collectathon showcase."
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.danhkenyon.examples.collectathon.CollectathonGameKt")
+    workingDir = rootDir
+}
+
+tasks.register<JavaExec>("runSkybound") {
+    group = "application"
+    description = "Runs the perspective 3D Skybound game showcase."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.danhkenyon.examples.skybound.SkyboundGameKt")
+    workingDir = rootDir
+}
+
+tasks.register<JavaExec>("runVulkanSmoke") {
+    group = "application"
+    description = "Runs a clear-and-present smoke test using the Vulkan backend."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.danhkenyon.examples.vulkan.VulkanSmokeTestKt")
     workingDir = rootDir
 }
 
