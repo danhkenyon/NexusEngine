@@ -73,6 +73,14 @@ tasks.register<JavaExec>("runSkybound") {
     workingDir = rootDir
 }
 
+tasks.register<JavaExec>("runVulkanSmoke") {
+    group = "application"
+    description = "Runs a clear-and-present smoke test using the Vulkan backend."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.danhkenyon.examples.vulkan.VulkanSmokeTestKt")
+    workingDir = rootDir
+}
+
 kotlin {
     jvmToolchain(21)
 }
