@@ -17,10 +17,11 @@ class Physics2DModule(
     private val scenes: SceneManager,
     var gravity: Vector2 = Vector2(0f, -9.81f)
 ) : EngineModule {
-    private data class PairKey(val first: Long, val second: Long)
+    private data class PairKey(val first: Collider2D, val second: Collider2D)
     private data class CollisionPair(val first: Collider2D, val second: Collider2D)
 
     private var previousPairs = LinkedHashMap<PairKey, CollisionPair>()
+    private var previousScene: Scene? = null
 
     override fun onFixedUpdate(context: EngineContext, fixedDeltaTime: Double) {
         scenes.activeScene?.let { simulate(it, fixedDeltaTime) }
@@ -28,6 +29,10 @@ class Physics2DModule(
 
     fun simulate(scene: Scene, fixedDeltaTime: Double) {
         require(fixedDeltaTime >= 0.0 && fixedDeltaTime.isFinite())
+        if (previousScene !== scene) {
+            previousPairs.clear()
+            previousScene = scene
+        }
         val dt = fixedDeltaTime.toFloat()
         val entities = scene.entities.filter { it.isActiveInHierarchy }
         val bodies = entities.mapNotNull { entity ->
@@ -64,8 +69,9 @@ class Physics2DModule(
                 if (!boundsA.overlaps(boundsB)) continue
                 val idA = checkNotNull(a.entity).id
                 val idB = checkNotNull(b.entity).id
-                val key = if (idA < idB) PairKey(idA, idB) else PairKey(idB, idA)
-                currentPairs[key] = if (idA < idB) CollisionPair(a, b) else CollisionPair(b, a)
+                val aFirst = idA < idB || (idA == idB && System.identityHashCode(a) < System.identityHashCode(b))
+                val key = if (aFirst) PairKey(a, b) else PairKey(b, a)
+                currentPairs[key] = if (aFirst) CollisionPair(a, b) else CollisionPair(b, a)
                 if (!a.isTrigger && !b.isTrigger) resolve(a, b, boundsA, boundsB)
             }
         }
