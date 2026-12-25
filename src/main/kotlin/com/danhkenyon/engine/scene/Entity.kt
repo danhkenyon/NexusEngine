@@ -25,6 +25,9 @@ class Entity internal constructor(
         get() = (parentEntity?.worldMatrix ?: Matrix4.IDENTITY) * transform.toMatrix()
     val worldPosition: Vector3
         get() = worldMatrix.transformPoint(Vector3.ZERO)
+    /** True only when this entity and every ancestor are active and it has not been destroyed. */
+    val isActiveInHierarchy: Boolean
+        get() = isEffectivelyActive()
     val parent: Entity?
         get() = parentEntity
     val children: List<Entity>
