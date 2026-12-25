@@ -97,7 +97,7 @@ class VulkanRenderer : Renderer {
         instance = VkInstance(out[0], info)
     }
 
-    private fun selectDevice() = MemoryStack.stackPush().use { stack ->
+    private fun selectDevice() = MemoryStack.stackPush().use outerStack@ { stack ->
         val count = stack.ints(0)
         checkVk(vkEnumeratePhysicalDevices(checkNotNull(instance), count, null), "enumerate physical devices")
         require(count[0] > 0) { "No Vulkan physical devices are available." }
@@ -110,10 +110,10 @@ class VulkanRenderer : Renderer {
 
             // Keep per-device queries on a nested stack so temporary allocations from
             // one candidate cannot accumulate while the next candidate is inspected.
-            MemoryStack.stackPush().use { deviceStack ->
+            MemoryStack.stackPush().use deviceStack@ { deviceStack ->
                 val queueCount = deviceStack.ints(0)
                 vkGetPhysicalDeviceQueueFamilyProperties(candidate, queueCount, null)
-                if (queueCount[0] <= 0) return@use
+                if (queueCount[0] <= 0) return@deviceStack
 
                 val queues = VkQueueFamilyProperties.calloc(queueCount[0], deviceStack)
                 vkGetPhysicalDeviceQueueFamilyProperties(candidate, queueCount, queues)
@@ -130,7 +130,7 @@ class VulkanRenderer : Renderer {
                     val surfaceResult = vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface, supported)
                     if (surfaceResult == VK_SUCCESS && supported[0] == VK_TRUE) present = i
                 }
-                if (graphics < 0 || present < 0) return@use
+                if (graphics < 0 || present < 0) return@deviceStack
 
                 val extensionCount = deviceStack.ints(0)
                 checkVk(
@@ -142,9 +142,11 @@ class VulkanRenderer : Renderer {
                 // A physical device normally exposes only a small number of extensions.
                 // Treat an implausible count as a driver/API failure instead of attempting
                 // an unbounded native allocation on LWJGL's small per-thread stack.
-                require(extensionCount[0] in 1..4096) {
+                require(extensionCount[0] in 0..4096) {
                     "Physical device reported an invalid Vulkan extension count: ${extensionCount[0]}."
                 }
+
+                if (extensionCount[0] == 0) return@deviceStack
 
                 // Extension properties are short-lived but can be allocated off-stack;
                 // this also avoids exhausting MemoryStack on drivers with large lists.
@@ -162,14 +164,14 @@ class VulkanRenderer : Renderer {
                 } finally {
                     extensions.free()
                 }
-                if (!supportsSwapchain) return@use
+                if (!supportsSwapchain) return@deviceStack
 
                 physical = candidate
                 graphicsFamily = graphics
                 presentFamily = present
             }
 
-            if (physical != null) return@use
+            if (physical != null) return@outerStack
         }
 
         error("No Vulkan device supports graphics, presentation and VK_KHR_swapchain.")
