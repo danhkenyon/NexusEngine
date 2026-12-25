@@ -46,3 +46,29 @@ class SceneRenderPass(
         lastStats = renderer.render(context.scene, context.viewportWidth, context.viewportHeight)
     }
 }
+
+
+/**
+ * Executes another pass into an off-screen framebuffer. Later passes can sample
+ * [framebuffer]'s colour texture for compositing or post-processing.
+ */
+class FramebufferRenderPass(
+    private val framebuffer: com.danhkenyon.engine.rendering.resources.Framebuffer,
+    private val delegate: RenderPass,
+    override val order: Int = delegate.order
+) : RenderPass {
+    override fun execute(context: RenderFrameContext) {
+        if (framebuffer.width != context.viewportWidth || framebuffer.height != context.viewportHeight) {
+            framebuffer.resize(context.viewportWidth, context.viewportHeight)
+        }
+        framebuffer.bind()
+        try {
+            delegate.execute(context.copy(
+                viewportWidth = framebuffer.width,
+                viewportHeight = framebuffer.height
+            ))
+        } finally {
+            framebuffer.unbind()
+        }
+    }
+}
