@@ -3,6 +3,7 @@ package com.danhkenyon.engine.rendering.vulkan
 import com.danhkenyon.engine.RenderAPI
 import com.danhkenyon.engine.rendering.*
 import com.danhkenyon.engine.window.vulkan.VulkanWindow
+import org.lwjgl.glfw.GLFW.glfwWaitEvents
 import org.lwjgl.glfw.GLFWVulkan.glfwGetRequiredInstanceExtensions
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.*
@@ -196,7 +197,16 @@ class VulkanRenderer : Renderer {
         vkGetDeviceQueue(d, presentFamily, 0, q); presentQueue = VkQueue(q[0], d)
     }
 
+    private fun waitForDrawableWindow(): Boolean {
+        val window = checkNotNull(context).window
+        while ((window.framebufferWidth <= 0 || window.framebufferHeight <= 0) && !window.shouldClose()) {
+            glfwWaitEvents()
+        }
+        return !window.shouldClose()
+    }
+
     private fun createSwapchain() = MemoryStack.stackPush().use { s ->
+        if (!waitForDrawableWindow()) return@use
         val p = checkNotNull(physical)
         val caps = VkSurfaceCapabilitiesKHR.calloc(s)
         checkVk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p, surface, caps), "query surface capabilities")
@@ -207,11 +217,23 @@ class VulkanRenderer : Renderer {
         checkVk(vkGetPhysicalDeviceSurfaceFormatsKHR(p, surface, fc, formats), "read surface formats")
         var chosenFormat = formats[0].format()
         var colorSpace = formats[0].colorSpace()
-        for (i in 0 until fc[0]) if (formats[i].format() == VK_FORMAT_B8G8R8A8_SRGB && formats[i].colorSpace() == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-            chosenFormat = formats[i].format(); colorSpace = formats[i].colorSpace(); break
+        if (fc[0] == 1 && chosenFormat == VK_FORMAT_UNDEFINED) {
+            chosenFormat = VK_FORMAT_B8G8R8A8_SRGB
+            colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+        } else {
+            for (i in 0 until fc[0]) {
+                if (formats[i].format() == VK_FORMAT_B8G8R8A8_SRGB &&
+                    formats[i].colorSpace() == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+                ) {
+                    chosenFormat = formats[i].format()
+                    colorSpace = formats[i].colorSpace()
+                    break
+                }
+            }
         }
         val mc = s.ints(0)
         checkVk(vkGetPhysicalDeviceSurfacePresentModesKHR(p, surface, mc, null), "query present modes")
+        require(mc[0] > 0) { "Surface has no supported presentation modes." }
         val modes = s.mallocInt(mc[0])
         checkVk(vkGetPhysicalDeviceSurfacePresentModesKHR(p, surface, mc, modes), "read present modes")
         var presentMode = VK_PRESENT_MODE_FIFO_KHR
@@ -222,12 +244,18 @@ class VulkanRenderer : Renderer {
         val current = caps.currentExtent()
         width = if (current.width() != -1) current.width() else checkNotNull(context).window.framebufferWidth.coerceIn(caps.minImageExtent().width(), caps.maxImageExtent().width())
         height = if (current.height() != -1) current.height() else checkNotNull(context).window.framebufferHeight.coerceIn(caps.minImageExtent().height(), caps.maxImageExtent().height())
-        val count = (caps.minImageCount() + 1).let { if (caps.maxImageCount() > 0) minOf(it, caps.maxImageCount()) else it }
+        require((caps.supportedUsageFlags() and VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0) {
+            "The Vulkan surface does not support color-attachment swapchain images."
+        }
+        val count = (caps.minImageCount() + 1).let {
+            if (caps.maxImageCount() > 0) minOf(it, caps.maxImageCount()) else it
+        }
+        val compositeAlpha = chooseCompositeAlpha(caps.supportedCompositeAlpha())
         val sharing = s.ints(graphicsFamily, presentFamily)
         val info = VkSwapchainCreateInfoKHR.calloc(s).sType(VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR)
             .surface(surface).minImageCount(count).imageFormat(chosenFormat).imageColorSpace(colorSpace)
             .imageArrayLayers(1).imageUsage(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT).preTransform(caps.currentTransform())
-            .compositeAlpha(VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR).presentMode(presentMode).clipped(true)
+            .compositeAlpha(compositeAlpha).presentMode(presentMode).clipped(true)
         info.imageExtent().width(width).height(height)
         if (graphicsFamily != presentFamily) info.imageSharingMode(VK_SHARING_MODE_CONCURRENT).pQueueFamilyIndices(sharing)
         else info.imageSharingMode(VK_SHARING_MODE_EXCLUSIVE)
@@ -236,6 +264,7 @@ class VulkanRenderer : Renderer {
         swapchain = out[0]; format = chosenFormat
         val imageCount = s.ints(0)
         checkVk(vkGetSwapchainImagesKHR(checkNotNull(device), swapchain, imageCount, null), "query swapchain images")
+        require(imageCount[0] > 0) { "Vulkan created a swapchain without images." }
         val imageHandles = s.mallocLong(imageCount[0])
         checkVk(vkGetSwapchainImagesKHR(checkNotNull(device), swapchain, imageCount, imageHandles), "read swapchain images")
         images.clear()
@@ -367,11 +396,16 @@ class VulkanRenderer : Renderer {
     }
 
     private fun recreateSwapchain() {
-        val window = checkNotNull(context).window
-        if (window.framebufferWidth == 0 || window.framebufferHeight == 0) return
+        // GLFW updates framebuffer dimensions while waiting, so a minimized window
+        // resumes here instead of repeatedly acquiring from an obsolete swapchain.
+        if (!waitForDrawableWindow()) return
         checkVk(vkDeviceWaitIdle(checkNotNull(device)), "wait for device before resize")
         destroySwapchain()
-        createSwapchain(); createViews(); createRenderPass(); createFramebuffers()
+        createSwapchain()
+        if (swapchain == VK_NULL_HANDLE) return
+        createViews()
+        createRenderPass()
+        createFramebuffers()
     }
 
     private fun destroySwapchain() {
@@ -420,5 +454,18 @@ class VulkanRenderer : Renderer {
         check(result == VK_SUCCESS) { "Vulkan failed to $action (VkResult=$result)." }
     }
 
-    companion object { private const val FRAMES = 2 }
+    companion object {
+        private const val FRAMES = 2
+
+        internal fun chooseCompositeAlpha(supported: Int): Int {
+            val preference = intArrayOf(
+                VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+                VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+                VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+                VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+            )
+            return preference.firstOrNull { (supported and it) != 0 }
+                ?: error("Vulkan surface reports no supported composite alpha mode.")
+        }
+    }
 }
