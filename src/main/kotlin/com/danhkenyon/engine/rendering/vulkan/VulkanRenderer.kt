@@ -294,7 +294,10 @@ class VulkanRenderer : Renderer {
     }
 
     override fun endFrame() {
-        check(state == RendererState.FRAME_STARTED && activeFrame)
+        // An out-of-date swapchain can be recreated in beginFrame without acquiring an image.
+        // The engine loop still calls endFrame for that iteration, so treat it as a skipped frame.
+        if (!activeFrame) return
+        check(state == RendererState.FRAME_STARTED)
         MemoryStack.stackPush().use { s ->
             val wait = s.longs(imageAvailable[frame])
             val signal = s.longs(renderFinished[frame])
