@@ -2,7 +2,7 @@
 
 NexusEngine is a Kotlin/JVM game-engine foundation built on LWJGL. Its goal is to provide a flexible engine for both 2D and 3D applications, with a straightforward high-level API and lower-level access when an application needs more control.
 
-The project is under active development. OpenGL is the currently implemented rendering backend; Vulkan is an architectural target and is **not yet implemented**.
+The project is under active development. OpenGL is the feature-complete backend for the current engine APIs. Vulkan has a working presentation backend and is being extended towards 3D rendering; it does not yet have graphics-pipeline or mesh-resource parity with OpenGL.
 
 ## Requirements
 
@@ -26,7 +26,7 @@ On Linux or macOS:
 ./gradlew test
 ```
 
-LWJGL native libraries are selected from the host operating system and architecture by the Gradle build. The default runtime includes the LWJGL core, GLFW, OpenGL and STB bindings. Add other LWJGL modules as explicit dependencies when corresponding engine features are introduced.
+LWJGL native libraries are selected from the host operating system and architecture by the Gradle build. The default runtime includes the LWJGL core, GLFW, OpenGL, STB and Vulkan bindings. Vulkan also requires a system Vulkan loader and compatible graphics driver.
 
 ## Run the sample
 
@@ -44,7 +44,7 @@ The sample entry point opens a basic NexusEngine window. It is intentionally kep
 - **EventBus** supports synchronous and queued event delivery with listener priorities.
 - **Input** exposes keyboard, mouse and controller-facing input abstractions.
 - **AssetManager** provides cached, reference-counted GPU asset handles; asynchronous loading is available in the assets package.
-- **Renderer** abstracts the rendering backend. OpenGL is implemented; Vulkan remains a placeholder.
+- **Renderer** abstracts the rendering backend. OpenGL supports the current scene and resource pipeline; Vulkan supports swapchain presentation, clear/depth attachments and frame synchronization.
 - **Rendering resources** include meshes, buffers, textures, materials and shader programs.
 
 ## Adding application behaviour
@@ -79,7 +79,7 @@ Modules are initialised in registration order and shut down in reverse order. Ke
 
 The build selects LWJGL native classifiers for Windows, Linux, macOS Intel and macOS Apple Silicon. The native selection is based on the machine running Gradle; cross-platform packaging should configure target-specific runtime artifacts in a future distribution task.
 
-Optional capabilities such as model importing, audio, Vulkan, physics and UI should remain opt-in dependencies so applications do not pay for systems they do not use.
+Optional capabilities such as model importing, audio, physics and UI should remain opt-in dependencies so applications do not pay for systems they do not use.
 
 ## Development direction
 
@@ -193,9 +193,9 @@ Dynamic 2D bodies are root entities so their velocity and positional correction 
 
 ## Vulkan backend foundation
 
-Select Vulkan with `EngineConfig(renderAPI = RenderAPI.VULKAN)`. The GLFW window requests a no-client-API surface and the Vulkan renderer creates an instance, selects a graphics/presentation-capable physical device, creates a logical device and swapchain, and owns image views, a clear render pass, framebuffers, command buffers, semaphores and fences. It also handles swapchain recreation after out-of-date presentation results.
+Select Vulkan with `EngineConfig(renderAPI = RenderAPI.VULKAN)`. The GLFW window requests a no-client-API surface and the Vulkan renderer creates an instance, selects a graphics/presentation-capable physical device, creates a logical device and swapchain, and owns color/depth images, image views, a clear render pass, framebuffers, command buffers, semaphores and fences. Device extension enumeration uses bounded, scoped native allocations. Swapchain creation checks surface capabilities and supported composite-alpha modes; resize handling waits for a minimized window to become drawable before recreating resources.
 
-This is the first Vulkan presentation milestone, not yet feature parity with OpenGL: the current Vulkan render pass clears and presents the swapchain but does not yet create graphics pipelines or Vulkan mesh, shader, texture, or framebuffer resources. The existing `MeshFactory`, `ShaderAssetLoader`, and `FramebufferFactory` therefore remain OpenGL-only. Vulkan initialization requires a working Vulkan loader, driver and GLFW-compatible surface support.
+This remains an early Vulkan milestone, not feature parity with OpenGL: the current Vulkan render pass clears and presents the swapchain and owns a depth attachment for each swapchain image, but does not yet create graphics pipelines or Vulkan mesh, shader, texture, or framebuffer resources. The existing `MeshFactory`, `ShaderAssetLoader`, and `FramebufferFactory` therefore remain OpenGL-only. Vulkan initialization requires a working Vulkan loader, driver and GLFW-compatible surface support.
 
 Run the Vulkan presentation smoke test on a machine with a Vulkan loader/driver:
 
