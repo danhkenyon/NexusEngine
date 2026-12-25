@@ -84,7 +84,7 @@ class VulkanRenderer : Renderer {
     }
 
     private fun createInstance() = MemoryStack.stackPush().use { s ->
-        val extensions = glfwGetRequiredInstanceExtensions(s)
+        val extensions = glfwGetRequiredInstanceExtensions()
             ?: error("GLFW did not return Vulkan surface extensions.")
         val app = VkApplicationInfo.calloc(s).sType(VK_STRUCTURE_TYPE_APPLICATION_INFO)
             .pApplicationName(s.UTF8("NexusEngine")).applicationVersion(VK_MAKE_VERSION(0, 1, 0))
