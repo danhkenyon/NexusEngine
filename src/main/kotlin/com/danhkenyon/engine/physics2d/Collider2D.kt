@@ -3,7 +3,7 @@ package com.danhkenyon.engine.physics2d
 import com.danhkenyon.engine.scene.Component
 
 /** Axis-aligned rectangular collider; entity rotation is included in its world AABB. */
-class Collider2D(
+open class Collider2D(
     var width: Float = 1f,
     var height: Float = 1f,
     var offset: Vector2 = Vector2.ZERO,
