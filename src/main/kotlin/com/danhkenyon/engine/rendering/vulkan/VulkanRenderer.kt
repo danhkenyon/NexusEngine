@@ -3,7 +3,6 @@ package com.danhkenyon.engine.rendering.vulkan
 import com.danhkenyon.engine.RenderAPI
 import com.danhkenyon.engine.rendering.*
 import com.danhkenyon.engine.window.vulkan.VulkanWindow
-import org.lwjgl.glfw.GLFW.glfwWaitEvents
 import org.lwjgl.glfw.GLFWVulkan.glfwGetRequiredInstanceExtensions
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.*
@@ -35,6 +34,8 @@ class VulkanRenderer : Renderer {
     private var depthFormat = VK_FORMAT_UNDEFINED
     private var width = 0
     private var height = 0
+    private var lastFramebufferWidth = -1
+    private var lastFramebufferHeight = -1
     private var renderPass = VK_NULL_HANDLE
     private var commandPool = VK_NULL_HANDLE
     private val images = mutableListOf<Long>()
@@ -202,16 +203,11 @@ class VulkanRenderer : Renderer {
         vkGetDeviceQueue(d, presentFamily, 0, q); presentQueue = VkQueue(q[0], d)
     }
 
-    private fun waitForDrawableWindow(): Boolean {
-        val window = checkNotNull(context).window
-        while ((window.framebufferWidth <= 0 || window.framebufferHeight <= 0) && !window.shouldClose()) {
-            glfwWaitEvents()
-        }
-        return !window.shouldClose()
-    }
-
     private fun createSwapchain() = MemoryStack.stackPush().use { s ->
-        if (!waitForDrawableWindow()) return@use
+        val window = checkNotNull(context).window
+        require(window.framebufferWidth > 0 && window.framebufferHeight > 0) {
+            "Cannot create a Vulkan swapchain for a zero-sized framebuffer."
+        }
         val p = checkNotNull(physical)
         val caps = VkSurfaceCapabilitiesKHR.calloc(s)
         checkVk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p, surface, caps), "query surface capabilities")
@@ -247,8 +243,8 @@ class VulkanRenderer : Renderer {
             else if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR && presentMode == VK_PRESENT_MODE_FIFO_KHR) presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR
         }
         val current = caps.currentExtent()
-        width = if (current.width() != -1) current.width() else checkNotNull(context).window.framebufferWidth.coerceIn(caps.minImageExtent().width(), caps.maxImageExtent().width())
-        height = if (current.height() != -1) current.height() else checkNotNull(context).window.framebufferHeight.coerceIn(caps.minImageExtent().height(), caps.maxImageExtent().height())
+        width = if (current.width() != -1) current.width() else window.framebufferWidth.coerceIn(caps.minImageExtent().width(), caps.maxImageExtent().width())
+        height = if (current.height() != -1) current.height() else window.framebufferHeight.coerceIn(caps.minImageExtent().height(), caps.maxImageExtent().height())
         require((caps.supportedUsageFlags() and VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0) {
             "The Vulkan surface does not support color-attachment swapchain images."
         }
@@ -266,7 +262,10 @@ class VulkanRenderer : Renderer {
         else info.imageSharingMode(VK_SHARING_MODE_EXCLUSIVE)
         val out = s.mallocLong(1)
         checkVk(vkCreateSwapchainKHR(checkNotNull(device), info, null, out), "create swapchain")
-        swapchain = out[0]; format = chosenFormat
+        swapchain = out[0]
+        format = chosenFormat
+        lastFramebufferWidth = window.framebufferWidth
+        lastFramebufferHeight = window.framebufferHeight
         val imageCount = s.ints(0)
         checkVk(vkGetSwapchainImagesKHR(checkNotNull(device), swapchain, imageCount, null), "query swapchain images")
         require(imageCount[0] > 0) { "Vulkan created a swapchain without images." }
@@ -417,6 +416,15 @@ class VulkanRenderer : Renderer {
 
     override fun beginFrame() {
         check(state == RendererState.READY)
+        val window = checkNotNull(context).window
+        if (window.framebufferWidth <= 0 || window.framebufferHeight <= 0) return
+        if (window.framebufferWidth != lastFramebufferWidth ||
+            window.framebufferHeight != lastFramebufferHeight
+        ) {
+            recreateSwapchain()
+            if (swapchain == VK_NULL_HANDLE) return
+        }
+
         val d = checkNotNull(device)
         checkVk(vkWaitForFences(d, fences[frame], true, Long.MAX_VALUE), "wait for frame fence")
         MemoryStack.stackPush().use { s ->
@@ -473,9 +481,10 @@ class VulkanRenderer : Renderer {
     }
 
     private fun recreateSwapchain() {
-        // GLFW updates framebuffer dimensions while waiting, so a minimized window
-        // resumes here instead of repeatedly acquiring from an obsolete swapchain.
-        if (!waitForDrawableWindow()) return
+        val window = checkNotNull(context).window
+        // Keep the main loop responsive while minimized; beginFrame retries when
+        // GLFW reports a non-zero framebuffer size again.
+        if (window.framebufferWidth <= 0 || window.framebufferHeight <= 0) return
         checkVk(vkDeviceWaitIdle(checkNotNull(device)), "wait for device before resize")
         destroySwapchain()
         createSwapchain()
