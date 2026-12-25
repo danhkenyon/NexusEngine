@@ -19,7 +19,7 @@ class Camera(
     var isPrimary: Boolean = true
 ) : Component() {
     fun projectionMatrix(aspectRatio: Float): Matrix4 {
-        require(nearPlane > 0f && farPlane > nearPlane) {
+        require(nearPlane > 0f && farPlane > nearPlane && nearPlane.isFinite() && farPlane.isFinite()) {
             "Camera clipping planes must satisfy 0 < nearPlane < farPlane."
         }
         return when (projection) {
