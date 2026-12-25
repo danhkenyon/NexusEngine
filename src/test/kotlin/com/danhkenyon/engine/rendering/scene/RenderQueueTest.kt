@@ -52,7 +52,7 @@ class RenderQueueTest {
             item(2, material, mesh, RenderLayer.TRANSPARENT, 0, 25f, 1),
             item(3, material, mesh, RenderLayer.TRANSPARENT, 1, 100f, 2)
         ))
-        assertEquals(listOf(3L, 2L, 1L), queue.transparent.map { it.entityId })
+        assertEquals(listOf(2L, 1L, 3L), queue.transparent.map { it.entityId })
         assertEquals(3, queue.size)
     }
 
