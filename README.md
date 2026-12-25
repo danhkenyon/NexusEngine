@@ -143,7 +143,9 @@ The scene renderer is an optional high-level layer over the low-level mesh, mate
 - `RenderPipeline` executes custom `RenderPass` implementations in deterministic order. `SceneRenderPass` connects the built-in scene renderer.
 - `SpriteMeshFactory` creates a textured XY quad, and `SpriteRenderer` provides a convenient component for 2D sprites using an orthographic camera.
 
-These APIs are deliberately composable: applications can use `SceneRenderer`, add their own passes, or bypass the scene layer and submit `DrawCommand` objects directly. The current scene renderer is a straightforward submission path, not yet a batching/instancing implementation.
+Off-screen rendering is available through the `Framebuffer` abstraction and `FramebufferFactory`; `OpenGLFramebuffer` provides an RGBA8 colour texture and depth attachment, supports resize, and restores the previous framebuffer and viewport when unbound. `FramebufferRenderPass` wraps another pass so its output can be sampled by later compositing/post-processing passes.
+
+These APIs are deliberately composable: applications can use `SceneRenderer`, add their own passes, render into a framebuffer, or bypass the scene layer and submit `DrawCommand` objects directly. The current scene renderer is a straightforward submission path, not yet a batching/instancing implementation.
 
 ## Playable Collectathon showcase
 
@@ -163,3 +165,27 @@ Collect all eight gold gems in the arena while avoiding the red obstacles.
 - **Escape:** quit
 
 The sample demonstrates a custom engine module, scene lifecycle, reusable cube mesh, per-object materials, a top-down orthographic camera, fixed-step player movement, component-driven pickup animation, collision checks, transparent sorting and a configurable render pipeline. The score and win state are shown in the window title.
+
+
+## Optional 2D physics
+
+The `physics2d` package contains a small opt-in fixed-step system:
+
+- `RigidBody2D` supports static, dynamic and kinematic bodies, gravity scaling, force/impulse application, damping and restitution.
+- `Collider2D` uses transformed rectangular bounds and supports trigger callbacks.
+- `Physics2DModule` integrates bodies and resolves AABB contacts during the engine fixed-update phase.
+
+Register it after the `SceneManager` module:
+
+```kotlin
+val scenes = SceneManager()
+val world = Scene("World")
+scenes.addScene(world, makeActive = true)
+
+val physics = Physics2DModule(scenes)
+val engine = Engine()
+engine.registerModule(scenes)
+engine.registerModule(physics)
+```
+
+Dynamic 2D bodies are root entities so their velocity and positional correction have unambiguous world-space semantics. This is a deliberately small 2D solver; it is not a 3D physics engine or a replacement for a dedicated physics backend.
