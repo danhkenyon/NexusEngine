@@ -320,10 +320,13 @@ class VulkanRenderer : Renderer {
 
             val requirements = VkMemoryRequirements.calloc(s)
             vkGetImageMemoryRequirements(checkNotNull(device), image, requirements)
-            val memoryType = (0 until memoryProperties.memoryTypeCount()).firstOrNull { index ->
-                (requirements.memoryTypeBits() and (1 shl index)) != 0 &&
-                    (memoryProperties.memoryTypes(index).propertyFlags() and VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0
-            } ?: error("No device-local memory type is available for Vulkan depth images.")
+            val compatibleMemoryTypes = (0 until memoryProperties.memoryTypeCount()).filter { index ->
+                (requirements.memoryTypeBits() and (1 shl index)) != 0
+            }
+            val memoryType = compatibleMemoryTypes.firstOrNull { index ->
+                (memoryProperties.memoryTypes(index).propertyFlags() and VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0
+            } ?: compatibleMemoryTypes.firstOrNull()
+                ?: error("No compatible memory type is available for Vulkan depth images.")
 
             val allocation = VkMemoryAllocateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
                 .allocationSize(requirements.size()).memoryTypeIndex(memoryType)
