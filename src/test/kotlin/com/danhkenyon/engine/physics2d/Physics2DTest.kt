@@ -25,7 +25,7 @@ class Physics2DTest {
         body.velocity = Vector2(2f, -1f)
         scene.activate()
 
-        Physics2DModule(object : com.danhkenyon.engine.scene.SceneManager() {}).simulate(scene, 0.5)
+        Physics2DModule(com.danhkenyon.engine.scene.SceneManager()).simulate(scene, 0.5)
 
         assertEquals(1f, entity.transform.position.x, 0.0001f)
         assertEquals(-0.5f, entity.transform.position.y, 0.0001f)
