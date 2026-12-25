@@ -11,6 +11,14 @@ class Scene(val name: String = "Scene") {
     val entities: List<Entity>
         get() = entitiesById.values.toList()
 
+    /** Cameras currently present in this scene, in entity/component insertion order. */
+    val cameras: List<Camera>
+        get() = entities.flatMap { entity -> entity.components.filterIsInstance<Camera>() }
+
+    /** First enabled primary camera attached to an active scene. */
+    val primaryCamera: Camera?
+        get() = cameras.firstOrNull { it.isPrimary && it.enabled && it.isAttached }
+
     init {
         require(name.isNotBlank()) { "Scene name cannot be blank." }
     }
