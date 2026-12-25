@@ -97,36 +97,83 @@ class VulkanRenderer : Renderer {
         instance = VkInstance(out[0], info)
     }
 
-    private fun selectDevice() = MemoryStack.stackPush().use { s ->
-        val count = s.ints(0)
+    private fun selectDevice() = MemoryStack.stackPush().use outerStack@ { stack ->
+        val count = stack.ints(0)
         checkVk(vkEnumeratePhysicalDevices(checkNotNull(instance), count, null), "enumerate physical devices")
         require(count[0] > 0) { "No Vulkan physical devices are available." }
-        val handles = s.mallocPointer(count[0])
+
+        val handles = stack.mallocPointer(count[0])
         checkVk(vkEnumeratePhysicalDevices(checkNotNull(instance), count, handles), "read physical devices")
+
         for (n in 0 until count[0]) {
             val candidate = VkPhysicalDevice(handles[n], checkNotNull(instance))
-            val queueCount = s.ints(0)
-            vkGetPhysicalDeviceQueueFamilyProperties(candidate, queueCount, null)
-            val queues = VkQueueFamilyProperties.calloc(queueCount[0], s)
-            vkGetPhysicalDeviceQueueFamilyProperties(candidate, queueCount, queues)
-            var graphics = -1
-            var present = -1
-            for (i in 0 until queueCount[0]) {
-                if (queues[i].queueCount() > 0 && queues[i].queueFlags() and VK_QUEUE_GRAPHICS_BIT != 0) graphics = i
-                val supported = s.ints(VK_FALSE)
-                if (vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface, supported) == VK_SUCCESS && supported[0] == VK_TRUE) present = i
+
+            // Keep per-device queries on a nested stack so temporary allocations from
+            // one candidate cannot accumulate while the next candidate is inspected.
+            MemoryStack.stackPush().use deviceStack@ { deviceStack ->
+                val queueCount = deviceStack.ints(0)
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate, queueCount, null)
+                if (queueCount[0] <= 0) return@deviceStack
+
+                val queues = VkQueueFamilyProperties.calloc(queueCount[0], deviceStack)
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate, queueCount, queues)
+                var graphics = -1
+                var present = -1
+                val supported = deviceStack.ints(VK_FALSE)
+                for (i in 0 until queueCount[0]) {
+                    if (queues[i].queueCount() > 0 &&
+                        (queues[i].queueFlags() and VK_QUEUE_GRAPHICS_BIT) != 0
+                    ) {
+                        graphics = i
+                    }
+                    supported[0] = VK_FALSE
+                    val surfaceResult = vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface, supported)
+                    if (surfaceResult == VK_SUCCESS && supported[0] == VK_TRUE) present = i
+                }
+                if (graphics < 0 || present < 0) return@deviceStack
+
+                val extensionCount = deviceStack.ints(0)
+                checkVk(
+                    vkEnumerateDeviceExtensionProperties(
+                        candidate, null as java.nio.ByteBuffer?, extensionCount, null
+                    ),
+                    "query device extensions"
+                )
+                // A physical device normally exposes only a small number of extensions.
+                // Treat an implausible count as a driver/API failure instead of attempting
+                // an unbounded native allocation on LWJGL's small per-thread stack.
+                require(extensionCount[0] in 0..4096) {
+                    "Physical device reported an invalid Vulkan extension count: ${extensionCount[0]}."
+                }
+
+                if (extensionCount[0] == 0) return@deviceStack
+
+                // Extension properties are short-lived but can be allocated off-stack;
+                // this also avoids exhausting MemoryStack on drivers with large lists.
+                val extensions = VkExtensionProperties.calloc(extensionCount[0])
+                val supportsSwapchain = try {
+                    checkVk(
+                        vkEnumerateDeviceExtensionProperties(
+                            candidate, null as java.nio.ByteBuffer?, extensionCount, extensions
+                        ),
+                        "read device extensions"
+                    )
+                    (0 until extensionCount[0]).any {
+                        extensions[it].extensionNameString() == VK_KHR_SWAPCHAIN_EXTENSION_NAME
+                    }
+                } finally {
+                    extensions.free()
+                }
+                if (!supportsSwapchain) return@deviceStack
+
+                physical = candidate
+                graphicsFamily = graphics
+                presentFamily = present
             }
-            if (graphics < 0 || present < 0) continue
-            val extCount = s.ints(0)
-            if (vkEnumerateDeviceExtensionProperties(candidate, null as java.nio.ByteBuffer?, extCount, null) != VK_SUCCESS) continue
-            val extensions = VkExtensionProperties.calloc(extCount[0], s)
-            if (vkEnumerateDeviceExtensionProperties(candidate, null as java.nio.ByteBuffer?, extCount, extensions) != VK_SUCCESS) continue
-            if ((0 until extCount[0]).none { extensions[it].extensionNameString() == VK_KHR_SWAPCHAIN_EXTENSION_NAME }) continue
-            physical = candidate
-            graphicsFamily = graphics
-            presentFamily = present
-            return@use
+
+            if (physical != null) return@outerStack
         }
+
         error("No Vulkan device supports graphics, presentation and VK_KHR_swapchain.")
     }
 
