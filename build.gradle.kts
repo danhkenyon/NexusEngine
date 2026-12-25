@@ -57,6 +57,15 @@ tasks.test {
     useJUnitPlatform()
 }
 
+// Separate runnable showcase so the default application entry point stays minimal.
+tasks.register<JavaExec>("runCollectathon") {
+    group = "application"
+    description = "Runs the playable NexusEngine Collectathon showcase."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.danhkenyon.examples.collectathon.CollectathonGameKt")
+    workingDir = rootDir
+}
+
 kotlin {
     jvmToolchain(21)
 }
