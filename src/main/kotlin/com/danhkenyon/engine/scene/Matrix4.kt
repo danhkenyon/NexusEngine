@@ -133,6 +133,7 @@ class Matrix4 private constructor(private val values: FloatArray) {
                 it[2, 2] = (far + near) / (near - far)
                 it[2, 3] = (2f * far * near) / (near - far)
                 it[3, 2] = -1f
+                it[3, 3] = 0f
             }.build()
         }
 
@@ -152,7 +153,12 @@ class Matrix4 private constructor(private val values: FloatArray) {
         private fun create(): MutableMatrix = MutableMatrix()
 
         private class MutableMatrix {
-            private val values = FloatArray(16)
+            private val values = floatArrayOf(
+                1f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f,
+                0f, 0f, 1f, 0f,
+                0f, 0f, 0f, 1f
+            )
             operator fun set(row: Int, column: Int, value: Float) { values[column * 4 + row] = value }
             fun build(): Matrix4 = Matrix4(values)
         }
