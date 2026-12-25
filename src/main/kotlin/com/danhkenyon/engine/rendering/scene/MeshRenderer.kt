@@ -5,7 +5,7 @@ import com.danhkenyon.engine.rendering.resources.texture.Material
 import com.danhkenyon.engine.scene.Component
 
 /** Renders a mesh using a material. GPU resources remain owned by the caller/asset manager. */
-class MeshRenderer(
+open class MeshRenderer(
     var mesh: Mesh,
     var material: Material,
     var layer: RenderLayer = RenderLayer.OPAQUE,
