@@ -20,6 +20,11 @@ class Entity internal constructor(
         }
 
     val transform: Transform = Transform()
+    /** Transform composed with every ancestor, from this entity's local space to world space. */
+    val worldMatrix: Matrix4
+        get() = (parentEntity?.worldMatrix ?: Matrix4.IDENTITY) * transform.toMatrix()
+    val worldPosition: Vector3
+        get() = worldMatrix.transformPoint(Vector3.ZERO)
     val parent: Entity?
         get() = parentEntity
     val children: List<Entity>
