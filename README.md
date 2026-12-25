@@ -127,4 +127,65 @@ fun main() {
 
 Components receive attach/detach, fixed-update, update and render callbacks. The scene manager activates the selected scene when the engine module initialises, so component attachment happens after the engine has created its window and renderer. Entities support parent/child organisation, local transforms, activation, component lookup and recursive destruction.
 
-The transform values are currently local-space data containers; parent transform composition, cameras, scene serialization and renderer integration are follow-on work. The scene system is optional and does not change the lower-level rendering APIs.
+Transforms expose local position, Euler rotation (degrees) and scale. `Entity.worldMatrix` composes the full parent chain using `T * Rz * Ry * Rx * S`; `worldPosition` returns the resulting world-space origin. `Matrix4` is immutable, column-major and compatible with `ShaderProgram.setMatrix4`. It includes transform composition, inversion, point transformation, perspective projection and orthographic projection.
+
+The `Camera` component provides perspective or orthographic projection matrices, an inverse-world-transform view matrix, and a combined view-projection matrix. `Scene.cameras` lists scene cameras and `Scene.primaryCamera` selects the first enabled primary camera once the scene is active. The camera API supplies matrices only: render passes remain responsible for binding them to shaders, keeping the scene model independent of a particular renderer. Scene serialization and automatic render-pass integration remain future work.
+
+
+## Scene rendering and 2D sprites
+
+The scene renderer is an optional high-level layer over the low-level mesh, material, shader and draw-command APIs.
+
+- Attach a `MeshRenderer` component to an entity to submit a mesh/material pair.
+- `SceneRenderer` selects the active primary camera, composes model/view/projection matrices, and traverses active entities.
+- `RenderQueue` provides stable render ordering. Opaque items sort by render order; transparent items sort back-to-front within each order.
+- `TransparencyController` lets a backend configure blending and depth-write behaviour. OpenGL's implementation uses conventional source-alpha blending.
+- `RenderPipeline` executes custom `RenderPass` implementations in deterministic order. `SceneRenderPass` connects the built-in scene renderer.
+- `SpriteMeshFactory` creates a textured XY quad, and `SpriteRenderer` provides a convenient component for 2D sprites using an orthographic camera.
+
+Off-screen rendering is available through the `Framebuffer` abstraction and `FramebufferFactory`; `OpenGLFramebuffer` provides an RGBA8 colour texture and depth attachment, supports resize, and restores the previous framebuffer and viewport when unbound. `FramebufferRenderPass` wraps another pass so its output can be sampled by later compositing/post-processing passes.
+
+These APIs are deliberately composable: applications can use `SceneRenderer`, add their own passes, render into a framebuffer, or bypass the scene layer and submit `DrawCommand` objects directly. The current scene renderer is a straightforward submission path, not yet a batching/instancing implementation.
+
+## Playable Collectathon showcase
+
+Run the 3D sample on a desktop with an OpenGL-capable graphics driver:
+
+```bash
+./gradlew runCollectathon
+```
+
+On Windows use `gradlew.bat runCollectathon`.
+
+Collect all eight gold gems in the arena while avoiding the red obstacles.
+
+- **WASD / arrow keys:** move
+- **Left or right Shift:** sprint
+- **R:** restart
+- **Escape:** quit
+
+The sample demonstrates a custom engine module, scene lifecycle, reusable cube mesh, per-object materials, a top-down orthographic camera, fixed-step player movement, component-driven pickup animation, collision checks, transparent sorting and a configurable render pipeline. The score and win state are shown in the window title.
+
+
+## Optional 2D physics
+
+The `physics2d` package contains a small opt-in fixed-step system:
+
+- `RigidBody2D` supports static, dynamic and kinematic bodies, gravity scaling, force/impulse application, damping and restitution.
+- `Collider2D` uses transformed rectangular bounds and supports trigger callbacks.
+- `Physics2DModule` integrates bodies and resolves AABB contacts during the engine fixed-update phase.
+
+Register it after the `SceneManager` module:
+
+```kotlin
+val scenes = SceneManager()
+val world = Scene("World")
+scenes.addScene(world, makeActive = true)
+
+val physics = Physics2DModule(scenes)
+val engine = Engine()
+engine.registerModule(scenes)
+engine.registerModule(physics)
+```
+
+Dynamic 2D bodies are root entities so their velocity and positional correction have unambiguous world-space semantics. This is a deliberately small 2D solver; it is not a 3D physics engine or a replacement for a dedicated physics backend.

@@ -8,6 +8,7 @@ import org.lwjgl.opengl.GL30
 
 class OpenGLTexture(data: TextureData, config: TextureConfig = TextureConfig()) : Texture {
     private var textureId = 0
+    internal val handle: Int get() = textureId
     private var disposed = false
 
     override val width: Int = data.width
