@@ -197,6 +197,15 @@ Select Vulkan with `EngineConfig(renderAPI = RenderAPI.VULKAN)`. The GLFW window
 
 This is the first Vulkan presentation milestone, not yet feature parity with OpenGL: the current Vulkan render pass clears and presents the swapchain but does not yet create graphics pipelines or Vulkan mesh, shader, texture, or framebuffer resources. The existing `MeshFactory`, `ShaderAssetLoader`, and `FramebufferFactory` therefore remain OpenGL-only. Vulkan initialization requires a working Vulkan loader, driver and GLFW-compatible surface support.
 
+Run the Vulkan presentation smoke test on a machine with a Vulkan loader/driver:
+
+```bash
+./gradlew runVulkanSmoke
+```
+
+The window should clear to a dark blue colour and continue presenting until closed. This is the practical runtime check for the current swapchain backend; the game samples still use OpenGL until Vulkan graphics pipelines and resource factories are implemented.
+
+
 ## Perspective 3D game showcase
 
 Run the additional perspective-camera game:
