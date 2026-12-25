@@ -32,12 +32,16 @@ class VulkanRenderer : Renderer {
     private var presentFamily = -1
     private var swapchain = VK_NULL_HANDLE
     private var format = VK_FORMAT_UNDEFINED
+    private var depthFormat = VK_FORMAT_UNDEFINED
     private var width = 0
     private var height = 0
     private var renderPass = VK_NULL_HANDLE
     private var commandPool = VK_NULL_HANDLE
     private val images = mutableListOf<Long>()
     private val views = mutableListOf<Long>()
+    private val depthImages = mutableListOf<Long>()
+    private val depthMemories = mutableListOf<Long>()
+    private val depthViews = mutableListOf<Long>()
     private val framebuffers = mutableListOf<Long>()
     private val commands = mutableListOf<VkCommandBuffer>()
     private val imageAvailable = LongArray(FRAMES)
@@ -61,6 +65,7 @@ class VulkanRenderer : Renderer {
             createDevice()
             createSwapchain()
             createViews()
+            createDepthResources()
             createRenderPass()
             createFramebuffers()
             createCommands()
@@ -284,31 +289,99 @@ class VulkanRenderer : Renderer {
         }
     }
 
+    private fun createDepthResources() = MemoryStack.stackPush().use { s ->
+        val p = checkNotNull(physical)
+        val formatProperties = VkFormatProperties.calloc(s)
+        val candidates = intArrayOf(
+            VK_FORMAT_D32_SFLOAT,
+            VK_FORMAT_D32_SFLOAT_S8_UINT,
+            VK_FORMAT_D24_UNORM_S8_UINT
+        )
+        depthFormat = candidates.firstOrNull { candidate ->
+            vkGetPhysicalDeviceFormatProperties(p, candidate, formatProperties)
+            (formatProperties.optimalTilingFeatures() and VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0
+        } ?: error("The selected Vulkan device has no supported depth attachment format.")
+
+        val memoryProperties = VkPhysicalDeviceMemoryProperties.calloc(s)
+        vkGetPhysicalDeviceMemoryProperties(p, memoryProperties)
+
+        repeat(images.size) {
+            val imageInfo = VkImageCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+                .imageType(VK_IMAGE_TYPE_2D).format(depthFormat)
+                .mipLevels(1).arrayLayers(1).samples(VK_SAMPLE_COUNT_1_BIT)
+                .tiling(VK_IMAGE_TILING_OPTIMAL).usage(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
+                .sharingMode(VK_SHARING_MODE_EXCLUSIVE).initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
+            imageInfo.extent().width(width).height(height).depth(1)
+
+            val imageOut = s.mallocLong(1)
+            checkVk(vkCreateImage(checkNotNull(device), imageInfo, null, imageOut), "create depth image")
+            val image = imageOut[0]
+            depthImages += image
+
+            val requirements = VkMemoryRequirements.calloc(s)
+            vkGetImageMemoryRequirements(checkNotNull(device), image, requirements)
+            val memoryType = (0 until memoryProperties.memoryTypeCount()).firstOrNull { index ->
+                (requirements.memoryTypeBits() and (1 shl index)) != 0 &&
+                    (memoryProperties.memoryTypes(index).propertyFlags() and VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0
+            } ?: error("No device-local memory type is available for Vulkan depth images.")
+
+            val allocation = VkMemoryAllocateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
+                .allocationSize(requirements.size()).memoryTypeIndex(memoryType)
+            val memoryOut = s.mallocLong(1)
+            checkVk(vkAllocateMemory(checkNotNull(device), allocation, null, memoryOut), "allocate depth image memory")
+            val memory = memoryOut[0]
+            depthMemories += memory
+            checkVk(vkBindImageMemory(checkNotNull(device), image, memory, 0), "bind depth image memory")
+
+            val aspect = VK_IMAGE_ASPECT_DEPTH_BIT or
+                if (depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT || depthFormat == VK_FORMAT_D24_UNORM_S8_UINT) {
+                    VK_IMAGE_ASPECT_STENCIL_BIT
+                } else 0
+            val viewInfo = VkImageViewCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                .image(image).viewType(VK_IMAGE_VIEW_TYPE_2D).format(depthFormat)
+            viewInfo.subresourceRange().aspectMask(aspect).baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1)
+            val viewOut = s.mallocLong(1)
+            checkVk(vkCreateImageView(checkNotNull(device), viewInfo, null, viewOut), "create depth image view")
+            depthViews += viewOut[0]
+        }
+    }
+
     private fun createRenderPass() = MemoryStack.stackPush().use { s ->
-        val attachment = VkAttachmentDescription.calloc(1, s)
-        attachment[0].format(format).samples(VK_SAMPLE_COUNT_1_BIT).loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR)
+        val attachments = VkAttachmentDescription.calloc(2, s)
+        attachments[0].format(format).samples(VK_SAMPLE_COUNT_1_BIT).loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR)
             .storeOp(VK_ATTACHMENT_STORE_OP_STORE).stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
             .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE).initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
             .finalLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+        attachments[1].format(depthFormat).samples(VK_SAMPLE_COUNT_1_BIT).loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR)
+            .storeOp(VK_ATTACHMENT_STORE_OP_DONT_CARE).stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+            .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE).initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
+            .finalLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+
         val color = VkAttachmentReference.calloc(1, s)
         color[0].attachment(0).layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+        val depth = VkAttachmentReference.calloc(s)
+            .attachment(1).layout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
         val subpass = VkSubpassDescription.calloc(1, s)
-        subpass[0].pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS).colorAttachmentCount(1).pColorAttachments(color)
+        subpass[0].pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS)
+            .colorAttachmentCount(1).pColorAttachments(color).pDepthStencilAttachment(depth)
         val dependency = VkSubpassDependency.calloc(1, s)
         dependency[0].srcSubpass(VK_SUBPASS_EXTERNAL).dstSubpass(0)
-            .srcStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT).dstStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
-            .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
+            .srcStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+            .dstStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT or VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
+            .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT or VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
         val info = VkRenderPassCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
-            .pAttachments(attachment).pSubpasses(subpass).pDependencies(dependency)
+            .pAttachments(attachments).pSubpasses(subpass).pDependencies(dependency)
         val out = s.mallocLong(1)
         checkVk(vkCreateRenderPass(checkNotNull(device), info, null, out), "create render pass")
         renderPass = out[0]
     }
 
     private fun createFramebuffers() = MemoryStack.stackPush().use { s ->
-        for (view in views) {
+        require(views.size == depthViews.size) { "Swapchain color/depth image counts do not match." }
+        for (i in views.indices) {
             val info = VkFramebufferCreateInfo.calloc(s).sType(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO)
-                .renderPass(renderPass).pAttachments(s.longs(view)).width(width).height(height).layers(1)
+                .renderPass(renderPass).pAttachments(s.longs(views[i], depthViews[i]))
+                .width(width).height(height).layers(1)
             val out = s.mallocLong(1)
             checkVk(vkCreateFramebuffer(checkNotNull(device), info, null, out), "create framebuffer")
             framebuffers += out[0]
@@ -356,8 +429,9 @@ class VulkanRenderer : Renderer {
             checkVk(vkResetCommandBuffer(command, 0), "reset command buffer")
             checkVk(vkBeginCommandBuffer(command, VkCommandBufferBeginInfo.calloc(s).sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)), "begin command buffer")
             val settings = checkNotNull(context).settings
-            val clear = VkClearValue.calloc(1, s)
+            val clear = VkClearValue.calloc(2, s)
             clear[0].color().float32(0, settings.clearRed).float32(1, settings.clearGreen).float32(2, settings.clearBlue).float32(3, settings.clearAlpha)
+            clear[1].depthStencil().depth(1f).stencil(0)
             val area = VkRect2D.calloc(s)
             area.offset().x(0).y(0)
             area.extent().width(width).height(height)
@@ -404,6 +478,7 @@ class VulkanRenderer : Renderer {
         createSwapchain()
         if (swapchain == VK_NULL_HANDLE) return
         createViews()
+        createDepthResources()
         createRenderPass()
         createFramebuffers()
     }
@@ -413,6 +488,9 @@ class VulkanRenderer : Renderer {
         framebuffers.forEach { vkDestroyFramebuffer(d, it, null) }; framebuffers.clear()
         if (renderPass != VK_NULL_HANDLE) vkDestroyRenderPass(d, renderPass, null)
         renderPass = VK_NULL_HANDLE
+        depthViews.forEach { vkDestroyImageView(d, it, null) }; depthViews.clear()
+        depthImages.forEach { vkDestroyImage(d, it, null) }; depthImages.clear()
+        depthMemories.forEach { vkFreeMemory(d, it, null) }; depthMemories.clear()
         views.forEach { vkDestroyImageView(d, it, null) }; views.clear()
         if (swapchain != VK_NULL_HANDLE) vkDestroySwapchainKHR(d, swapchain, null)
         swapchain = VK_NULL_HANDLE
